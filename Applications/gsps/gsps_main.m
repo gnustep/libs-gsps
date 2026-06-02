@@ -90,21 +90,55 @@
 
 - (void)installMainMenu
 {
-  NSString *appName = [[NSProcessInfo processInfo] processName];
-  NSMenu *mainMenu = [[NSMenu alloc] initWithTitle:@""];
+  NSString *appName = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+  if ([appName length] == 0)
+    {
+      appName = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleName"];
+    }
+  if ([appName length] == 0)
+    {
+      appName = [[NSProcessInfo processInfo] processName];
+    }
 
-  NSMenuItem *appMenuItem = [[NSMenuItem alloc] initWithTitle:@""
+  NSMenu *mainMenu = [[NSMenu alloc] initWithTitle:@"MainMenu"];
+
+  NSMenuItem *appMenuItem = [[NSMenuItem alloc] initWithTitle:appName
                                                        action:nil
                                                 keyEquivalent:@""];
   [mainMenu addItem:appMenuItem];
 
   NSMenu *appMenu = [[NSMenu alloc] initWithTitle:appName];
+  [appMenu addItemWithTitle:[NSString stringWithFormat:@"About %@", appName]
+                     action:@selector(orderFrontStandardAboutPanel:)
+              keyEquivalent:@""];
+  [appMenu addItem:[NSMenuItem separatorItem]];
+
+  NSMenuItem *servicesMenuItem = [[NSMenuItem alloc] initWithTitle:@"Services"
+                                                            action:nil
+                                                     keyEquivalent:@""];
+  NSMenu *servicesMenu = [[NSMenu alloc] initWithTitle:@"Services"];
+  [servicesMenuItem setSubmenu:servicesMenu];
+  [appMenu addItem:servicesMenuItem];
+  [NSApp setServicesMenu:servicesMenu];
+  [appMenu addItem:[NSMenuItem separatorItem]];
+
+  [appMenu addItemWithTitle:[NSString stringWithFormat:@"Hide %@", appName]
+                     action:@selector(hide:)
+              keyEquivalent:@"h"];
+  [appMenu addItemWithTitle:@"Hide Others"
+                     action:@selector(hideOtherApplications:)
+              keyEquivalent:@"H"];
+  [appMenu addItemWithTitle:@"Show All"
+                     action:@selector(unhideAllApplications:)
+              keyEquivalent:@""];
+  [appMenu addItem:[NSMenuItem separatorItem]];
+
   [appMenu addItemWithTitle:[NSString stringWithFormat:@"Quit %@", appName]
                      action:@selector(terminate:)
               keyEquivalent:@"q"];
   [appMenuItem setSubmenu:appMenu];
 
-  NSMenuItem *fileMenuItem = [[NSMenuItem alloc] initWithTitle:@""
+  NSMenuItem *fileMenuItem = [[NSMenuItem alloc] initWithTitle:@"File"
                                                         action:nil
                                                  keyEquivalent:@""];
   [mainMenu addItem:fileMenuItem];
@@ -120,6 +154,21 @@
                       action:@selector(performClose:)
                keyEquivalent:@"w"];
   [fileMenuItem setSubmenu:fileMenu];
+
+  NSMenuItem *windowMenuItem = [[NSMenuItem alloc] initWithTitle:@"Window"
+                                                          action:nil
+                                                   keyEquivalent:@""];
+  [mainMenu addItem:windowMenuItem];
+
+  NSMenu *windowMenu = [[NSMenu alloc] initWithTitle:@"Window"];
+  [windowMenu addItemWithTitle:@"Minimize"
+                        action:@selector(performMiniaturize:)
+                 keyEquivalent:@"m"];
+  [windowMenu addItemWithTitle:@"Bring All to Front"
+                        action:@selector(arrangeInFront:)
+                 keyEquivalent:@""];
+  [windowMenuItem setSubmenu:windowMenu];
+  [NSApp setWindowsMenu:windowMenu];
 
   [NSApp setMainMenu:mainMenu];
 }
