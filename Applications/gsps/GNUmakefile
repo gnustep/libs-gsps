@@ -25,13 +25,14 @@ include $(GNUSTEP_MAKEFILES)/common.make
 VERSION = 0.1
 PACKAGE_NAME = gsps
 APP_NAME = gsps
-gsps_APPLICATION_ICON = 
+gsps_APPLICATION_ICON = gsps.tiff
 
 #
 # Resource files
 #
 gsps_RESOURCE_FILES = \
-# Resources/gsps.gorm \
+Resources/gsps.tiff \
+Resources/gsps.svg
 
 
 #
