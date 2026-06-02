@@ -29,6 +29,24 @@
 #define GSPS_COMPOSITING_SOURCE_OVER NSCompositeSourceOver
 #endif
 
+static NSInteger
+PSIntegerValueOrDefault(id object, NSInteger defaultValue)
+{
+  return [object respondsToSelector:@selector(integerValue)] ? [object integerValue] : defaultValue;
+}
+
+static BOOL
+PSIsBuiltinOperator(NSString *name)
+{
+  static NSSet *operators = nil;
+  if (operators == nil)
+    {
+      operators = [[NSSet alloc] initWithObjects:
+        @"setpagedevice", @"currentpagedevice", @"showpage", nil];
+    }
+  return [operators containsObject:name];
+}
+
 @interface PSName : NSObject <NSCopying>
 @property (nonatomic, copy) NSString *value;
 @property (nonatomic) BOOL literal;
@@ -166,6 +184,7 @@
 @property (nonatomic) NSUInteger index;
 - (instancetype)initWithString:(NSString *)source;
 - (NSArray *)parse;
+- (void)skipInlineImageDataIfNeededAfterObject:(id)object;
 @end
 
 @implementation PSParser
@@ -186,6 +205,7 @@
   while ((object = [self parseObjectUntil:nil]) != nil)
     {
       [objects addObject:object];
+      [self skipInlineImageDataIfNeededAfterObject:object];
     }
   return objects;
 }
@@ -465,6 +485,69 @@
     }
   return [PSName nameWithString:atom literal:NO];
 }
+
+- (void)skipInlineImageDataIfNeededAfterObject:(id)object
+{
+  if (![object isKindOfClass:[PSName class]])
+    {
+      return;
+    }
+
+  NSString *name = ((PSName *)object).value;
+  if (((PSName *)object).literal ||
+      (![name isEqualToString:@"pdfIm"] && ![name isEqualToString:@"pdfImM"]))
+    {
+      return;
+    }
+
+  NSUInteger length = [_source length];
+  NSUInteger cursor = _index;
+  while (cursor < length)
+    {
+      unichar c = [_source characterAtIndex:cursor];
+      if (c == '\n' || c == '\r')
+        {
+          cursor++;
+          if (c == '\r' && cursor < length && [_source characterAtIndex:cursor] == '\n')
+            {
+              cursor++;
+            }
+          break;
+        }
+      if (![[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:c])
+        {
+          return;
+        }
+      cursor++;
+    }
+
+  NSRange searchRange = NSMakeRange(cursor, length - cursor);
+  NSRange marker = [_source rangeOfString:@"%-EOD-" options:0 range:searchRange];
+  if (marker.location == NSNotFound)
+    {
+      return;
+    }
+
+  NSUInteger end = NSMaxRange(marker);
+  while (end < length)
+    {
+      unichar c = [_source characterAtIndex:end];
+      end++;
+      if (c == '\n')
+        {
+          break;
+        }
+      if (c == '\r')
+        {
+          if (end < length && [_source characterAtIndex:end] == '\n')
+            {
+              end++;
+            }
+          break;
+        }
+    }
+  _index = end;
+}
 @end
 
 @implementation PSInterpreter
@@ -479,6 +562,8 @@
       self.graphicsState = [[PSGraphicsState alloc] init];
       self.clipStack = [NSMutableArray array];
       self.renderOperations = [NSMutableArray array];
+      self.pageRect = NSMakeRect(0.0, 0.0, 612.0, 792.0);
+      self.pageColor = [NSColor whiteColor];
       _exitFlag = NO;
     }
   return self;
@@ -579,6 +664,7 @@
 - (void)interpretString:(NSString *)source
 {
   _exitFlag = NO;
+  [self readPageRectFromDSC:source];
   PSParser *parser = [[PSParser alloc] initWithString:source];
   [self executeObjects:[parser parse]];
 }
@@ -601,10 +687,19 @@
 
 - (void)render
 {
+  [NSGraphicsContext saveGraphicsState];
+  NSAffineTransform *pageTransform = [NSAffineTransform transform];
+  [pageTransform translateXBy:-NSMinX(_pageRect) yBy:-NSMinY(_pageRect)];
+  [pageTransform concat];
+
+  [_pageColor setFill];
+  [NSBezierPath fillRect:_pageRect];
+
   for (PSRenderOperation *operation in _renderOperations)
     {
       [operation render];
     }
+  [NSGraphicsContext restoreGraphicsState];
 }
 
 - (NSPoint)transformPointX:(NSNumber *)x y:(NSNumber *)y
@@ -672,6 +767,77 @@
 {
   NSAffineTransformStruct s = [transform transformStruct];
   return [NSMutableArray arrayWithObjects:@(s.m11), @(s.m12), @(s.m21), @(s.m22), @(s.tX), @(s.tY), nil];
+}
+
+- (void)setPageRectFromLowerLeftX:(CGFloat)llx lowerLeftY:(CGFloat)lly
+                      upperRightX:(CGFloat)urx upperRightY:(CGFloat)ury
+{
+  CGFloat width = urx - llx;
+  CGFloat height = ury - lly;
+  if (width > 0.0 && height > 0.0)
+    {
+      self.pageRect = NSMakeRect(llx, lly, width, height);
+    }
+}
+
+- (void)readPageRectFromDSC:(NSString *)source
+{
+  NSArray *lines = [source componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+  NSValue *boundingBox = nil;
+  for (NSString *line in lines)
+    {
+      NSString *prefix = nil;
+      BOOL isPageBoundingBox = NO;
+      if ([line hasPrefix:@"%%PageBoundingBox:"])
+        {
+          prefix = @"%%PageBoundingBox:";
+          isPageBoundingBox = YES;
+        }
+      else if ([line hasPrefix:@"%%BoundingBox:"])
+        {
+          prefix = @"%%BoundingBox:";
+        }
+
+      if (prefix == nil)
+        {
+          continue;
+        }
+
+      NSString *values = [line substringFromIndex:[prefix length]];
+      NSScanner *scanner = [NSScanner scannerWithString:values];
+      double llx = 0.0, lly = 0.0, urx = 0.0, ury = 0.0;
+      if ([scanner scanDouble:&llx] && [scanner scanDouble:&lly] &&
+          [scanner scanDouble:&urx] && [scanner scanDouble:&ury])
+        {
+          NSRect rect = NSMakeRect(llx, lly, urx - llx, ury - lly);
+          if (isPageBoundingBox)
+            {
+              [self setPageRectFromLowerLeftX:llx lowerLeftY:lly upperRightX:urx upperRightY:ury];
+              return;
+            }
+          boundingBox = [NSValue valueWithRect:rect];
+        }
+    }
+  if (boundingBox != nil)
+    {
+      NSRect rect = [boundingBox rectValue];
+      [self setPageRectFromLowerLeftX:NSMinX(rect) lowerLeftY:NSMinY(rect)
+                          upperRightX:NSMaxX(rect) upperRightY:NSMaxY(rect)];
+    }
+}
+
+- (void)applyPageDeviceDictionary:(NSDictionary *)dictionary
+{
+  id pageSize = dictionary[@"PageSize"];
+  if ([pageSize isKindOfClass:[NSArray class]] && [pageSize count] >= 2)
+    {
+      CGFloat width = [pageSize[0] doubleValue];
+      CGFloat height = [pageSize[1] doubleValue];
+      if (width > 0.0 && height > 0.0)
+        {
+          self.pageRect = NSMakeRect(0.0, 0.0, width, height);
+        }
+    }
 }
 
 - (void)executeOperator:(NSString *)token
@@ -827,6 +993,13 @@
       for (NSInteger i = 0; i < count; i++) [array addObject:[NSNull null]];
       [_operandStack addObject:array];
     }
+  else if ([token isEqualToString:@"string"])
+    {
+      NSInteger count = [[self popNumber] integerValue];
+      NSMutableString *string = [NSMutableString stringWithCapacity:MAX(count, 0)];
+      for (NSInteger i = 0; i < count; i++) [string appendFormat:@"%C", (unichar)0];
+      [_operandStack addObject:string];
+    }
   else if ([token isEqualToString:@"length"])
     {
       id obj = [self pop];
@@ -840,11 +1013,31 @@
       id key = [self pop];
       id container = [self pop];
       if ([container isKindOfClass:[NSArray class]])
-        [_operandStack addObject:container[[key integerValue]]];
+        {
+          NSInteger index = [key integerValue];
+          if (index >= 0 && (NSUInteger)index < [container count])
+            {
+              [_operandStack addObject:container[index]];
+            }
+          else
+            {
+              [_operandStack addObject:[NSNull null]];
+            }
+        }
       else if ([container isKindOfClass:[NSDictionary class]])
         [_operandStack addObject:container[[self keyForName:key]] ?: [NSNull null]];
       else if ([container isKindOfClass:[NSString class]])
-        [_operandStack addObject:@([(NSString *)container characterAtIndex:[key integerValue]])];
+        {
+          NSInteger index = [key integerValue];
+          if (index >= 0 && (NSUInteger)index < [container length])
+            {
+              [_operandStack addObject:@([(NSString *)container characterAtIndex:index])];
+            }
+          else
+            {
+              [_operandStack addObject:@0];
+            }
+        }
     }
   else if ([token isEqualToString:@"put"])
     {
@@ -852,7 +1045,13 @@
       id key = [self pop];
       id container = [self pop];
       if ([container isKindOfClass:[NSMutableArray class]])
-        ((NSMutableArray *)container)[[key integerValue]] = value;
+        {
+          NSInteger index = [key integerValue];
+          if (index >= 0 && (NSUInteger)index < [container count])
+            {
+              ((NSMutableArray *)container)[index] = value ?: [NSNull null];
+            }
+        }
       else if ([container isKindOfClass:[NSMutableDictionary class]])
         ((NSMutableDictionary *)container)[[self keyForName:key]] = value;
     }
@@ -954,6 +1153,12 @@
               return;
             }
         }
+      if (PSIsBuiltinOperator(key))
+        {
+          [_operandStack addObject:[_dictionaryStack firstObject]];
+          [_operandStack addObject:@YES];
+          return;
+        }
       [_operandStack addObject:@NO];
     }
   else if ([token isEqualToString:@"known"])
@@ -965,6 +1170,20 @@
   else if ([token isEqualToString:@"currentdict"])
     {
       [_operandStack addObject:[_dictionaryStack lastObject]];
+    }
+  else if ([token isEqualToString:@"currentpagedevice"])
+    {
+      [_operandStack addObject:[NSMutableDictionary dictionaryWithObject:
+        [NSMutableArray arrayWithObjects:@(NSWidth(_pageRect)), @(NSHeight(_pageRect)), nil]
+                                                         forKey:@"PageSize"]];
+    }
+  else if ([token isEqualToString:@"setpagedevice"])
+    {
+      id dictionary = [self pop];
+      if ([dictionary isKindOfClass:[NSDictionary class]])
+        {
+          [self applyPageDeviceDictionary:dictionary];
+        }
     }
   else if ([token isEqualToString:@"type"])
     {
@@ -1308,34 +1527,47 @@
   else if ([token isEqualToString:@"show"])
     {
       NSString *text = [[self pop] description];
+      NSFont *font = _graphicsState.font ?: [NSFont systemFontOfSize:12];
       PSRenderOperation *operation = [[PSRenderOperation alloc] init];
       operation.type = @"show";
       operation.text = text;
       operation.point = _graphicsState.currentPoint;
-      operation.font = _graphicsState.font;
+      operation.font = font;
       operation.strokeColor = _graphicsState.strokeColor;
       operation.clipPath = [_graphicsState.clipPath copy];
       operation.transform = [_graphicsState.transform copy];
       [_renderOperations addObject:operation];
-      NSSize size = [text sizeWithAttributes:@{ NSFontAttributeName: _graphicsState.font }];
+      NSSize size = [text sizeWithAttributes:@{ NSFontAttributeName: font }];
       NSPoint advance = [self transformDistanceX:size.width y:0.0];
       _graphicsState.currentPoint = NSMakePoint(_graphicsState.currentPoint.x + advance.x,
                                                 _graphicsState.currentPoint.y + advance.y);
     }
   else if ([token isEqualToString:@"image"] || [token isEqualToString:@"imagegray"] || [token isEqualToString:@"imagemask"])
     {
-      NSData *data = [self pop];
-      NSNumber *height = [self popNumber];
-      NSNumber *width = [self popNumber];
-      NSInteger pixelsWide = MAX([width integerValue], 1);
-      NSInteger pixelsHigh = MAX([height integerValue], 1);
+      id data = [self pop];
+      NSNumber *height = nil;
+      NSNumber *width = nil;
+      if ([data isKindOfClass:[NSDictionary class]])
+        {
+          NSDictionary *imageDictionary = data;
+          width = imageDictionary[@"Width"] ?: @1;
+          height = imageDictionary[@"Height"] ?: @1;
+          data = [NSData data];
+        }
+      else
+        {
+          height = [self popNumber];
+          width = [self popNumber];
+        }
+      NSInteger pixelsWide = MAX(PSIntegerValueOrDefault(width, 1), 1);
+      NSInteger pixelsHigh = MAX(PSIntegerValueOrDefault(height, 1), 1);
       NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
         initWithBitmapDataPlanes:NULL pixelsWide:pixelsWide pixelsHigh:pixelsHigh
         bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
         colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:pixelsWide * 4 bitsPerPixel:32];
       unsigned char *rgba = [bitmap bitmapData];
-      const unsigned char *bytes = [data bytes];
-      NSUInteger length = [data length];
+      const unsigned char *bytes = [data isKindOfClass:[NSData class]] ? [data bytes] : NULL;
+      NSUInteger length = [data isKindOfClass:[NSData class]] ? [data length] : 0;
       for (NSInteger i = 0; i < pixelsWide * pixelsHigh; i++)
         {
           unsigned char v = i < (NSInteger)length ? bytes[i] : 0;

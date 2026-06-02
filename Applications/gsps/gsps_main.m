@@ -156,6 +156,7 @@
   _interpreter.renderView = _renderView;
 
   [_interpreter interpretFileAtPath:path];
+  [_window setContentSize:_interpreter.pageRect.size];
   [_window setTitle:[path lastPathComponent]];
   [_renderView setNeedsDisplay:YES];
 }

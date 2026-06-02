@@ -29,6 +29,8 @@
 
 - (void)drawRect:(NSRect)dirtyRect {
     [super drawRect:dirtyRect];
+    [(self.interpreter.pageColor ?: [NSColor whiteColor]) setFill];
+    [NSBezierPath fillRect:[self bounds]];
     [self.interpreter render];
 }
 

@@ -40,6 +40,8 @@
 @property (nonatomic, strong) NSMutableArray *clipStack;
 @property (nonatomic, strong) NSView *renderView;
 @property (nonatomic, strong) NSMutableArray *renderOperations;
+@property (nonatomic) NSRect pageRect;
+@property (nonatomic, strong) NSColor *pageColor;
 
 - (void)executeToken:(NSString *)token;
 - (void)interpretString:(NSString *)source;
