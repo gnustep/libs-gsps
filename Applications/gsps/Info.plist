@@ -39,6 +39,8 @@
       </array>
       <key>CFBundleTypeName</key>
       <string>PostScript Document</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>gsps-document.tiff</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
     </dict>

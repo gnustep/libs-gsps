@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="paper" x1="113" y1="36" x2="400" y2="466" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fffef4"/>
+      <stop offset="0.56" stop-color="#e0e6e1"/>
+      <stop offset="1" stop-color="#929b97"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="344" y1="45" x2="426" y2="134" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#faf8e9"/>
+      <stop offset="1" stop-color="#a1aba7"/>
+    </linearGradient>
+    <linearGradient id="badge" x1="136" y1="287" x2="314" y2="405" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4b5354"/>
+      <stop offset="1" stop-color="#16191c"/>
+    </linearGradient>
+    <radialGradient id="glass" cx="38%" cy="34%" r="68%">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.88"/>
+      <stop offset="0.46" stop-color="#8dc2da" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#315c70" stop-opacity="0.9"/>
+    </radialGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="13" flood-color="#000000" flood-opacity="0.34"/>
+    </filter>
+  </defs>
+
+  <g filter="url(#shadow)">
+    <path d="M117 34h231l72 73v332c0 22-18 40-40 40H117c-22 0-40-18-40-40V74c0-22 18-40 40-40z" fill="#5a6264" opacity="0.38"/>
+    <path d="M109 25h231l72 73v332c0 22-18 40-40 40H109c-22 0-40-18-40-40V65c0-22 18-40 40-40z" fill="#e7ece6"/>
+    <path d="M340 25v84c0 16 13 29 29 29h43z" fill="#c1cbc7"/>
+    <path d="M340 25v84c0 16 13 29 29 29h43" fill="none" stroke="#7f8988" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M105 42h222l70 70" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"/>
+    <path d="M103 431V70c0-7 5-12 12-12h195" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round" opacity="0.42"/>
+  </g>
+
+  <path d="M126 166h144M126 201h208M126 236h176" fill="none" stroke="#717c7c" stroke-width="14" stroke-linecap="round" opacity="0.7"/>
+
+  <g transform="rotate(-32 329 270)">
+    <rect x="343" y="316" width="39" height="104" rx="19" fill="#141719"/>
+    <circle cx="319" cy="250" r="81" fill="#171a1d"/>
+    <circle cx="319" cy="250" r="62" fill="#6faec7"/>
+    <path d="M281 211c24-20 61-23 88-5" fill="none" stroke="#ffffff" stroke-width="13" stroke-linecap="round" opacity="0.7"/>
+  </g>
+
+  <g transform="translate(116 308)">
+    <path d="M0 0h156c16 0 29 13 29 29v57c0 16-13 29-29 29H0z" fill="#23282d"/>
+    <path d="M0 0h156c16 0 29 13 29 29v11H0z" fill="#808786" opacity="0.5"/>
+    <text x="38" y="76" font-family="Helvetica, Arial, sans-serif" font-size="60" font-weight="700" fill="#fbf7e9">PS</text>
+  </g>
+</svg>

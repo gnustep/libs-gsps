@@ -32,7 +32,9 @@ gsps_APPLICATION_ICON = gsps.tiff
 #
 gsps_RESOURCE_FILES = \
 Resources/gsps.tiff \
-Resources/gsps.svg
+Resources/gsps.svg \
+Resources/gsps-document.tiff \
+Resources/gsps-document.svg
 
 
 #
