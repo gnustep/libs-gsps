@@ -206,7 +206,16 @@
 
 - (void)displayPage
 {
-  [_window setContentSize:_interpreter.currentPageRect.size];
+  // Keep the top left fixed when switching between different page sizes.
+  NSRect frame = [_window frame];
+  NSRect content = [_window contentRectForFrameRect: frame];
+  CGFloat top = NSMaxY(frame);
+
+  content.size = _interpreter.currentPageRect.size;
+  frame = [_window frameRectForContentRect: content];
+  frame.origin.y = top - NSHeight(frame);
+  [_window setFrame: frame display: YES];
+
   NSString *title = [_documentPath lastPathComponent];
   if (_interpreter.pageCount > 1)
     title = [title stringByAppendingFormat:@" (%lu/%lu)",

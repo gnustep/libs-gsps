@@ -1,6 +1,12 @@
 #import "PSInterpreter.h"
 #import "PSGraphicsState.h"
 
+// Exercise the viewer delegate with the test runner's entry point.
+#define main gspsViewerMain
+#import "../Applications/gsps/gsps_main.m"
+
+#undef main
+
 #define CHECK(test) do { if (!(test)) { NSLog(@"Failed line %d: %s", __LINE__, #test); exit(1); } } while (0)
 
 static NSBitmapImageRep *render(PSInterpreter *ps)
@@ -117,6 +123,23 @@ static void nativeTests(void)
     CHECK(render(load(name)));
 }
 
+static void viewerTests(void)
+{
+  GSPSApplicationDelegate *viewer = [[GSPSApplicationDelegate alloc] init];
+  NSWindow *window;
+  CGFloat top;
+
+  CHECK([viewer application: NSApp openFile: @"Tests/testprinter.ps"]);
+  window = [viewer window];
+  top = NSMaxY([window frame]);
+  CHECK([viewer application: NSApp openFile: @"Tests/images.ps"]);
+  CHECK(NSMaxY([window frame]) == top);
+  CHECK(NSEqualSizes([[viewer renderView] bounds].size, NSMakeSize(120, 120)));
+  CHECK([viewer application: NSApp openFile: @"Tests/testprinter.ps"]);
+  CHECK(NSMaxY([window frame]) == top);
+  [window orderOut: nil];
+}
+
 int main(void)
 {
   @autoreleasepool
@@ -125,6 +148,7 @@ int main(void)
       @try
         {
           nativeTests();
+          viewerTests();
         }
       @catch (NSException *exception)
         {
