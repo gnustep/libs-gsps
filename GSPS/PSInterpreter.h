@@ -43,6 +43,13 @@
 @property (nonatomic) NSRect pageRect;
 @property (nonatomic, strong) NSColor *pageColor;
 
+// A document without showpage still has a preview. Page indices start at zero.
+@property (nonatomic, readonly) NSUInteger pageCount;
+@property (nonatomic, readonly) NSUInteger currentPageIndex;
+@property (nonatomic, readonly) NSRect currentPageRect;
+@property (nonatomic, readonly, strong) NSError *lastError;
+- (BOOL)selectPageAtIndex:(NSUInteger)index;
+
 - (void)executeToken:(NSString *)token;
 - (void)interpretString:(NSString *)source;
 - (void)interpretFileAtPath:(NSString *)path;

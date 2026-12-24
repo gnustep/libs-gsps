@@ -29,12 +29,6 @@
 #define GSPS_COMPOSITING_SOURCE_OVER NSCompositeSourceOver
 #endif
 
-static NSInteger
-PSIntegerValueOrDefault(id object, NSInteger defaultValue)
-{
-  return [object respondsToSelector:@selector(integerValue)] ? [object integerValue] : defaultValue;
-}
-
 static BOOL
 PSIsBuiltinOperator(NSString *name)
 {
@@ -99,11 +93,14 @@ PSIsBuiltinOperator(NSString *name)
 @property (nonatomic, strong) NSColor *strokeColor;
 @property (nonatomic, strong) NSColor *fillColor;
 @property (nonatomic) CGFloat lineWidth;
+@property (nonatomic, copy) NSArray *dash;
+@property (nonatomic) CGFloat dashPhase;
+@property (nonatomic) BOOL interpolate;
 @property (nonatomic, strong) NSBezierPath *clipPath;
 @property (nonatomic, strong) NSString *text;
 @property (nonatomic, strong) NSFont *font;
 @property (nonatomic) NSPoint point;
-@property (nonatomic) NSRect rect;
+@property (nonatomic, copy) NSArray *previousClips;
 @property (nonatomic, strong) NSImage *image;
 @property (nonatomic, strong) NSAffineTransform *transform;
 - (void)render;
@@ -113,6 +110,7 @@ PSIsBuiltinOperator(NSString *name)
 - (void)render
 {
   [NSGraphicsContext saveGraphicsState];
+  for (NSBezierPath *clip in _previousClips) [clip addClip];
   if (_clipPath != nil)
     {
       [_clipPath addClip];
@@ -121,7 +119,21 @@ PSIsBuiltinOperator(NSString *name)
   if ([_type isEqualToString:@"stroke"])
     {
       [_strokeColor setStroke];
+      [_transform concat];
       [_path setLineWidth:_lineWidth];
+      if (_dash.count)
+        {
+          CGFloat factor = 1;
+#ifdef GNUSTEP
+          // CairoGState's DPSsetdash multiplies lengths (but not the phase) by 1.4.
+          if ([[NSGraphicsContext currentContext] isKindOfClass:NSClassFromString(@"CairoContext")])
+            factor = 1 / 1.4;
+#endif
+          NSMutableData *storage = [NSMutableData dataWithLength:_dash.count * sizeof(CGFloat)];
+          CGFloat *pattern = storage.mutableBytes;
+          for (NSUInteger i = 0; i < _dash.count; i++) pattern[i] = [_dash[i] doubleValue] * factor;
+          [_path setLineDash:pattern count:_dash.count phase:_dashPhase];
+        }
       [_path stroke];
     }
   else if ([_type isEqualToString:@"fill"])
@@ -134,18 +146,6 @@ PSIsBuiltinOperator(NSString *name)
       [_fillColor setFill];
       [_path setWindingRule:GSPS_EVEN_ODD_WINDING_RULE];
       [_path fill];
-    }
-  else if ([_type isEqualToString:@"rectfill"])
-    {
-      [_fillColor setFill];
-      [NSBezierPath fillRect:_rect];
-    }
-  else if ([_type isEqualToString:@"rectstroke"])
-    {
-      NSBezierPath *path = [NSBezierPath bezierPathWithRect:_rect];
-      [_strokeColor setStroke];
-      [path setLineWidth:_lineWidth];
-      [path stroke];
     }
   else if ([_type isEqualToString:@"show"])
     {
@@ -163,7 +163,7 @@ PSIsBuiltinOperator(NSString *name)
           [textTransform concat];
 
           [(_strokeColor ?: [NSColor blackColor]) set];
-          [_text drawAtPoint:NSZeroPoint withAttributes:attrs];
+          [_text drawAtPoint:NSMakePoint(0, [_font descender]) withAttributes:attrs];
         }
       else
         {
@@ -173,7 +173,11 @@ PSIsBuiltinOperator(NSString *name)
     }
   else if ([_type isEqualToString:@"image"])
     {
-      [_image drawAtPoint:_point fromRect:NSZeroRect operation:GSPS_COMPOSITING_SOURCE_OVER fraction:1.0];
+      [_transform concat];
+      [[NSGraphicsContext currentContext] setImageInterpolation:
+        _interpolate ? NSImageInterpolationHigh : NSImageInterpolationNone];
+      [_image drawInRect:NSMakeRect(0, 0, _image.size.width, _image.size.height)
+                fromRect:NSZeroRect operation:GSPS_COMPOSITING_SOURCE_OVER fraction:1.0];
     }
   [NSGraphicsContext restoreGraphicsState];
 }
@@ -183,8 +187,9 @@ PSIsBuiltinOperator(NSString *name)
 @property (nonatomic, copy) NSString *source;
 @property (nonatomic) NSUInteger index;
 - (instancetype)initWithString:(NSString *)source;
-- (NSArray *)parse;
-- (void)skipInlineImageDataIfNeededAfterObject:(id)object;
+@property (nonatomic) NSUInteger nesting;
+- (id)parseObjectUntil:(NSString *)terminator;
+- (NSData *)readHexBytes:(NSUInteger)count;
 @end
 
 @implementation PSParser
@@ -196,18 +201,6 @@ PSIsBuiltinOperator(NSString *name)
       _index = 0;
     }
   return self;
-}
-
-- (NSArray *)parse
-{
-  NSMutableArray *objects = [NSMutableArray array];
-  id object = nil;
-  while ((object = [self parseObjectUntil:nil]) != nil)
-    {
-      [objects addObject:object];
-      [self skipInlineImageDataIfNeededAfterObject:object];
-    }
-  return objects;
 }
 
 - (unichar)peek
@@ -232,7 +225,7 @@ PSIsBuiltinOperator(NSString *name)
               _index++;
             }
         }
-      else if ([[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:c])
+      else if (!c || [[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:c])
         {
           _index++;
         }
@@ -245,7 +238,7 @@ PSIsBuiltinOperator(NSString *name)
 
 - (BOOL)isDelimiter:(unichar)c
 {
-  return c == 0 || isspace((int)c) || c == '(' || c == ')' || c == '<' || c == '>' ||
+  return c == 0 || (c <= 127 && isspace(c)) || c == '(' || c == ')' || c == '<' || c == '>' ||
     c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '%';
 }
 
@@ -254,6 +247,7 @@ PSIsBuiltinOperator(NSString *name)
   [self skipWhitespaceAndComments];
   if (_index >= [_source length])
     {
+      if (terminator) [NSException raise:@"syntaxerror" format:@"Missing %@", terminator];
       return nil;
     }
 
@@ -263,21 +257,18 @@ PSIsBuiltinOperator(NSString *name)
       _index++;
       return nil;
     }
-  if (c == ')' || c == ']' || c == '}')
+  if (c == '[' || c == ']')
     {
       _index++;
-      return nil;
+      return [PSName nameWithString:c == '[' ? @"[" : @"]" literal:NO];
     }
-  if (c == '>')
+  if (c == '>' && _index + 1 < _source.length && [_source characterAtIndex:_index + 1] == '>')
     {
-      if (_index + 1 < [_source length] && [_source characterAtIndex:_index + 1] == '>')
-        {
-          _index += 2;
-          return @">>";
-        }
-      _index++;
-      return nil;
+      _index += 2;
+      return [PSName nameWithString:@">>" literal:NO];
     }
+  if (c == ')' || c == '}' || c == '>')
+    [NSException raise:@"syntaxerror" format:@"Unexpected %C", c];
 
   if (c == '(')
     {
@@ -286,10 +277,6 @@ PSIsBuiltinOperator(NSString *name)
   if (c == '/')
     {
       return [self parseName:YES];
-    }
-  if (c == '[')
-    {
-      return [self parseArray];
     }
   if (c == '{')
     {
@@ -364,6 +351,7 @@ PSIsBuiltinOperator(NSString *name)
           [result appendFormat:@"%C", c];
         }
     }
+  if (depth) [NSException raise:@"syntaxerror" format:@"Unterminated string"];
   return result;
 }
 
@@ -382,20 +370,9 @@ PSIsBuiltinOperator(NSString *name)
   return [PSName nameWithString:name literal:literal];
 }
 
-- (NSArray *)parseArray
-{
-  NSMutableArray *objects = [NSMutableArray array];
-  [self get];
-  id object = nil;
-  while ((object = [self parseObjectUntil:@"]"]) != nil)
-    {
-      [objects addObject:object];
-    }
-  return objects;
-}
-
 - (PSProcedure *)parseProcedure
 {
+  if (++_nesting > 256) [NSException raise:@"limitcheck" format:@"Procedures nested too deeply"];
   NSMutableArray *objects = [NSMutableArray array];
   [self get];
   id object = nil;
@@ -403,6 +380,7 @@ PSIsBuiltinOperator(NSString *name)
     {
       [objects addObject:object];
     }
+  _nesting--;
   return [PSProcedure procedureWithObjects:objects];
 }
 
@@ -412,55 +390,9 @@ PSIsBuiltinOperator(NSString *name)
   if ([self peek] == '<')
     {
       [self get];
-      NSMutableDictionary *dict = [NSMutableDictionary dictionary];
-      NSMutableArray *items = [NSMutableArray array];
-      id object = nil;
-      while ((object = [self parseObjectUntil:nil]) != nil)
-        {
-          if ([object isKindOfClass:[NSString class]] && [object isEqualToString:@">>"])
-            {
-              break;
-            }
-          [items addObject:object];
-        }
-      for (NSUInteger i = 0; i + 1 < [items count]; i += 2)
-        {
-          id key = items[i];
-          if ([key isKindOfClass:[PSName class]])
-            {
-              dict[((PSName *)key).value] = items[i + 1];
-            }
-        }
-      return dict;
+      return [PSName nameWithString:@"<<" literal:NO];
     }
-
-  NSMutableString *hex = [NSMutableString string];
-  while (_index < [_source length])
-    {
-      unichar c = [self get];
-      if (c == '>')
-        {
-          break;
-        }
-      if (!isspace((int)c))
-        {
-          [hex appendFormat:@"%C", c];
-        }
-    }
-  if ([hex length] % 2 == 1)
-    {
-      [hex appendString:@"0"];
-    }
-  NSMutableData *data = [NSMutableData dataWithCapacity:[hex length] / 2];
-  for (NSUInteger i = 0; i + 1 < [hex length]; i += 2)
-    {
-      unsigned value = 0;
-      NSString *byteString = [hex substringWithRange:NSMakeRange(i, 2)];
-      [[NSScanner scannerWithString:byteString] scanHexInt:&value];
-      unsigned char byte = value & 0xff;
-      [data appendBytes:&byte length:1];
-    }
-  return data;
+  return [self readHexBytes:NSUIntegerMax];
 }
 
 - (id)parseAtom
@@ -471,10 +403,6 @@ PSIsBuiltinOperator(NSString *name)
       _index++;
     }
   NSString *atom = [_source substringWithRange:NSMakeRange(start, _index - start)];
-  if ([atom isEqualToString:@">>"])
-    {
-      return atom;
-    }
 
   char *end = NULL;
   double value = strtod([atom UTF8String], &end);
@@ -486,68 +414,55 @@ PSIsBuiltinOperator(NSString *name)
   return [PSName nameWithString:atom literal:NO];
 }
 
-- (void)skipInlineImageDataIfNeededAfterObject:(id)object
+- (NSData *)readHexBytes:(NSUInteger)count
 {
-  if (![object isKindOfClass:[PSName class]])
+  NSMutableData *result = [NSMutableData data];
+  int high = -1;
+  while (_index < _source.length && result.length < count)
     {
-      return;
-    }
-
-  NSString *name = ((PSName *)object).value;
-  if (((PSName *)object).literal ||
-      (![name isEqualToString:@"pdfIm"] && ![name isEqualToString:@"pdfImM"]))
-    {
-      return;
-    }
-
-  NSUInteger length = [_source length];
-  NSUInteger cursor = _index;
-  while (cursor < length)
-    {
-      unichar c = [_source characterAtIndex:cursor];
-      if (c == '\n' || c == '\r')
+      unichar c = [self get];
+      if (c <= ' ') continue;
+      if (c == '>') break;
+      int digit = c >= '0' && c <= '9' ? c - '0' :
+                  c >= 'A' && c <= 'F' ? c - 'A' + 10 :
+                  c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+      if (digit < 0) [NSException raise:@"syntaxerror" format:@"Invalid hex data"];
+      if (high < 0) high = digit;
+      else
         {
-          cursor++;
-          if (c == '\r' && cursor < length && [_source characterAtIndex:cursor] == '\n')
-            {
-              cursor++;
-            }
-          break;
-        }
-      if (![[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:c])
-        {
-          return;
-        }
-      cursor++;
-    }
-
-  NSRange searchRange = NSMakeRange(cursor, length - cursor);
-  NSRange marker = [_source rangeOfString:@"%-EOD-" options:0 range:searchRange];
-  if (marker.location == NSNotFound)
-    {
-      return;
-    }
-
-  NSUInteger end = NSMaxRange(marker);
-  while (end < length)
-    {
-      unichar c = [_source characterAtIndex:end];
-      end++;
-      if (c == '\n')
-        {
-          break;
-        }
-      if (c == '\r')
-        {
-          if (end < length && [_source characterAtIndex:end] == '\n')
-            {
-              end++;
-            }
-          break;
+          unsigned char byte = high * 16 + digit;
+          [result appendBytes:&byte length:1];
+          high = -1;
         }
     }
-  _index = end;
+  if (high >= 0)
+    {
+      unsigned char byte = high * 16;
+      [result appendBytes:&byte length:1];
+    }
+  return result;
 }
+@end
+
+@interface PSMark : NSObject
+@end
+@implementation PSMark
+@end
+
+@interface PSHexSource : NSObject
+@property (nonatomic, strong) PSParser *file;
+@end
+@implementation PSHexSource
+@end
+
+@interface PSInterpreter ()
+@property (nonatomic, strong) NSMutableArray *pages;
+@property (nonatomic, readwrite) NSUInteger currentPageIndex;
+@property (nonatomic, readwrite, strong) NSError *lastError;
+@property (nonatomic) NSUInteger remainingSteps;
+@property (nonatomic) NSUInteger depth;
+@property (nonatomic, strong) PSParser *input;
+@property (nonatomic, strong) NSMutableArray *pendingOperations;
 @end
 
 @implementation PSInterpreter
@@ -560,8 +475,9 @@ PSIsBuiltinOperator(NSString *name)
       self.dictionaryStack = [NSMutableArray arrayWithObject:[NSMutableDictionary dictionary]];
       self.graphicsStack = [NSMutableArray array];
       self.graphicsState = [[PSGraphicsState alloc] init];
+      self.pages = [NSMutableArray array];
       self.clipStack = [NSMutableArray array];
-      self.renderOperations = [NSMutableArray array];
+      self.pendingOperations = [NSMutableArray array];
       self.pageRect = NSMakeRect(0.0, 0.0, 612.0, 792.0);
       self.pageColor = [NSColor whiteColor];
       _exitFlag = NO;
@@ -574,8 +490,7 @@ PSIsBuiltinOperator(NSString *name)
   id value = [_operandStack lastObject];
   if (value == nil)
     {
-      NSLog(@"PostScript stack underflow");
-      return nil;
+      [NSException raise:@"stackunderflow" format:@"Missing operand"];
     }
   [_operandStack removeLastObject];
   return value;
@@ -584,7 +499,19 @@ PSIsBuiltinOperator(NSString *name)
 - (NSNumber *)popNumber
 {
   id value = [self pop];
-  return [value isKindOfClass:[NSNumber class]] ? value : @0;
+  if (![value isKindOfClass:[NSNumber class]])
+    [NSException raise:@"typecheck" format:@"Expected a number, got %@", value];
+  return value;
+}
+
+- (NSString *)popString
+{
+  id value = [self pop];
+  if ([value isKindOfClass:[NSData class]])
+    return [[NSString alloc] initWithData:value encoding:NSISOLatin1StringEncoding];
+  if (![value isKindOfClass:[NSString class]])
+    [NSException raise:@"typecheck" format:@"Expected a string"];
+  return [value copy];
 }
 
 - (NSString *)keyForName:(id)obj
@@ -611,6 +538,9 @@ PSIsBuiltinOperator(NSString *name)
 
 - (void)executeObjects:(NSArray *)objects
 {
+  if (++_depth > 256 || !_remainingSteps)
+    [NSException raise:@"limitcheck" format:@"Execution limit exceeded"];
+  _remainingSteps--;
   for (id object in objects)
     {
       if (_exitFlag)
@@ -619,6 +549,7 @@ PSIsBuiltinOperator(NSString *name)
         }
       [self executeObject:object];
     }
+  _depth--;
 }
 
 - (void)executeObject:(id)object
@@ -627,6 +558,8 @@ PSIsBuiltinOperator(NSString *name)
     {
       return;
     }
+  if (!_remainingSteps) [NSException raise:@"limitcheck" format:@"Execution limit exceeded"];
+  _remainingSteps--;
   if ([object isKindOfClass:[PSName class]])
     {
       PSName *name = object;
@@ -657,16 +590,35 @@ PSIsBuiltinOperator(NSString *name)
 
 - (void)executeToken:(NSString *)token
 {
-  PSParser *parser = [[PSParser alloc] initWithString:token];
-  [self executeObjects:[parser parse]];
+  _depth = 0;
+  _remainingSteps = 1000000;
+  _exitFlag = NO;
+  self.lastError = nil;
+  @try
+    {
+      // Interpret as we scan so currentfile can consume inline sample data.
+      self.input = [[PSParser alloc] initWithString:token];
+      id object;
+      while (!_exitFlag && (object = [_input parseObjectUntil:nil]) != nil)
+        [self executeObject:object];
+    }
+  @catch (NSException *exception)
+    {
+      NSString *message = [NSString stringWithFormat:@"%@: %@", exception.name, exception.reason];
+      self.lastError = [NSError errorWithDomain:@"GSPS" code:1
+        userInfo:@{NSLocalizedDescriptionKey: message}];
+      NSLog(@"PostScript error: %@", message);
+    }
+  @finally
+    {
+      self.input = nil;
+    }
 }
 
 - (void)interpretString:(NSString *)source
 {
-  _exitFlag = NO;
   [self readPageRectFromDSC:source];
-  PSParser *parser = [[PSParser alloc] initWithString:source];
-  [self executeObjects:[parser parse]];
+  [self executeToken:source];
 }
 
 - (void)interpretFileAtPath:(NSString *)path
@@ -679,23 +631,56 @@ PSIsBuiltinOperator(NSString *name)
     }
   if (content == nil)
     {
+      self.lastError = error;
       NSLog(@"Error reading file: %@", error);
       return;
     }
   [self interpretString:content];
 }
 
+- (NSMutableArray *)renderOperations
+{
+  return _currentPageIndex < _pages.count ? _pages[_currentPageIndex][@"operations"] : _pendingOperations;
+}
+
+- (void)setRenderOperations:(NSMutableArray *)operations
+{
+  if (_currentPageIndex < _pages.count)
+    _pages[_currentPageIndex] = @{@"rect": _pages[_currentPageIndex][@"rect"], @"operations": operations};
+  else self.pendingOperations = operations;
+}
+
+- (NSUInteger)pageCount
+{
+  return _pages.count + (_pendingOperations.count || !_pages.count ? 1 : 0);
+}
+
+- (BOOL)selectPageAtIndex:(NSUInteger)index
+{
+  if (index >= self.pageCount) return NO;
+  _currentPageIndex = index;
+  [_renderView setNeedsDisplay:YES];
+  return YES;
+}
+
+- (NSRect)currentPageRect
+{
+  return _currentPageIndex < _pages.count ? [_pages[_currentPageIndex][@"rect"] rectValue] : _pageRect;
+}
+
 - (void)render
 {
+  NSRect rect = self.currentPageRect;
+  NSArray *operations = self.renderOperations;
   [NSGraphicsContext saveGraphicsState];
   NSAffineTransform *pageTransform = [NSAffineTransform transform];
-  [pageTransform translateXBy:-NSMinX(_pageRect) yBy:-NSMinY(_pageRect)];
+  [pageTransform translateXBy:-NSMinX(rect) yBy:-NSMinY(rect)];
   [pageTransform concat];
 
   [_pageColor setFill];
-  [NSBezierPath fillRect:_pageRect];
+  [NSBezierPath fillRect:rect];
 
-  for (PSRenderOperation *operation in _renderOperations)
+  for (PSRenderOperation *operation in operations)
     {
       [operation render];
     }
@@ -714,16 +699,41 @@ PSIsBuiltinOperator(NSString *name)
   return NSMakePoint(point.x - origin.x, point.y - origin.y);
 }
 
+- (void)requireCurrentPoint
+{
+  if ([_graphicsState.path isEmpty])
+    [NSException raise:@"nocurrentpoint" format:@"The current path has no point"];
+}
+
+- (NSAffineTransform *)inverseTransform
+{
+  NSAffineTransform *inverse = [_graphicsState.transform copy];
+  [inverse invert];
+  return inverse;
+}
+
 - (void)addPaintOperation:(NSString *)type path:(NSBezierPath *)path
 {
   PSRenderOperation *operation = [[PSRenderOperation alloc] init];
   operation.type = type;
   operation.path = [path copy];
+  if ([type isEqualToString:@"stroke"])
+    {
+      // Paths accumulate in device space. Stroke in the user space active at paint time.
+      [operation.path transformUsingAffineTransform:[self inverseTransform]];
+      operation.transform = [_graphicsState.transform copy];
+      [operation.path setLineCapStyle:_graphicsState.lineCap];
+      [operation.path setLineJoinStyle:_graphicsState.lineJoin];
+      [operation.path setMiterLimit:_graphicsState.miterLimit];
+      operation.dash = _graphicsState.dash;
+      operation.dashPhase = _graphicsState.dashPhase;
+    }
   operation.strokeColor = _graphicsState.strokeColor;
   operation.fillColor = _graphicsState.fillColor;
   operation.lineWidth = _graphicsState.lineWidth;
+  operation.previousClips = _graphicsState.previousClips;
   operation.clipPath = [_graphicsState.clipPath copy];
-  [_renderOperations addObject:operation];
+  [_pendingOperations addObject:operation];
 }
 
 - (NSFont *)fontFromObject:(id)obj size:(CGFloat)size
@@ -738,7 +748,20 @@ PSIsBuiltinOperator(NSString *name)
     {
       name = [name substringFromIndex:1];
     }
-  return [NSFont fontWithName:name size:size] ?: [NSFont systemFontOfSize:size];
+  NSFont *font = [NSFont fontWithName:name size:size];
+  if (!font)
+    {
+      NSDictionary *substitutes = @{
+        @"Times-Roman": @"NimbusRoman-Regular", @"Times-Italic": @"NimbusRoman-Italic",
+        @"Times-Bold": @"NimbusRoman-Bold", @"Times-BoldItalic": @"NimbusRoman-BoldItalic",
+        @"Helvetica": @"NimbusSans-Regular", @"Helvetica-Oblique": @"NimbusSans-Italic",
+        @"Helvetica-Bold": @"NimbusSans-Bold", @"Helvetica-BoldOblique": @"NimbusSans-BoldItalic",
+        @"Courier": @"NimbusMonoPS-Regular", @"Courier-Bold": @"NimbusMonoPS-Bold",
+        @"Courier-Oblique": @"NimbusMonoPS-Italic", @"Courier-BoldOblique": @"NimbusMonoPS-BoldItalic"
+      };
+      if (substitutes[name]) font = [NSFont fontWithName:substitutes[name] size:size];
+    }
+  return font ?: [NSFont systemFontOfSize:size];
 }
 
 - (NSAffineTransform *)transformFromMatrixObject:(id)obj
@@ -840,9 +863,181 @@ PSIsBuiltinOperator(NSString *name)
     }
 }
 
+- (NSData *)samplesFromSource:(id)source length:(NSUInteger)length
+{
+  if ([source isKindOfClass:[PSHexSource class]])
+    {
+      NSData *data = [[source file] readHexBytes:NSUIntegerMax];
+      if (data.length < length) [NSException raise:@"ioerror" format:@"Short ASCIIHex image"];
+      return data;
+    }
+  NSMutableData *bytes = [NSMutableData dataWithCapacity:length];
+  while (bytes.length < length)
+    {
+      id chunk = source;
+      if ([source isKindOfClass:[PSProcedure class]])
+        {
+          [self executeObjects:[source objects]];
+          chunk = [self pop];
+        }
+      if ([chunk isKindOfClass:[NSString class]])
+        chunk = [chunk dataUsingEncoding:NSISOLatin1StringEncoding];
+      if (![chunk isKindOfClass:[NSData class]] || ![chunk length])
+        [NSException raise:@"ioerror" format:@"Missing or unsupported image data"];
+      [bytes appendBytes:[chunk bytes] length:MIN(length - bytes.length, [chunk length])];
+    }
+  return bytes;
+}
+
+- (void)paintImage:(NSString *)token
+{
+  BOOL mask = [token isEqualToString:@"imagemask"];
+  NSInteger components = 1, bits = 8;
+  BOOL inverted = NO, interpolate = NO;
+  if ([token isEqualToString:@"colorimage"])
+    {
+      components = [[self popNumber] integerValue];
+      if ([[self popNumber] boolValue] || (components != 1 && components != 3 && components != 4))
+        [NSException raise:@"rangecheck" format:@"Expected interleaved gray, RGB or CMYK"];
+    }
+  id source = [self pop];
+  NSInteger width, height;
+  NSAffineTransform *matrix = nil;
+  NSArray *decode = nil;
+  if ([source isKindOfClass:[NSDictionary class]])
+    {
+      NSDictionary *dict = source;
+      width = [dict[@"Width"] integerValue];
+      height = [dict[@"Height"] integerValue];
+      bits = mask ? 1 : [dict[@"BitsPerComponent"] integerValue];
+      matrix = [self transformFromMatrixObject:dict[@"ImageMatrix"]];
+      decode = dict[@"Decode"];
+      interpolate = [dict[@"Interpolate"] boolValue];
+      if (decode && decode.count != 2 && decode.count != 6 && decode.count != 8)
+        [NSException raise:@"rangecheck" format:@"Invalid image Decode"];
+      if (decode) components = decode.count / 2;
+      source = dict[@"DataSource"];
+    }
+  else
+    {
+      if (![token isEqualToString:@"imagegray"])
+        {
+          matrix = [self transformFromMatrixObject:[self pop]];
+          if (mask)
+            {
+              bits = 1;
+              inverted = [[self popNumber] boolValue];
+            }
+          else bits = [[self popNumber] integerValue];
+        }
+      height = [[self popNumber] integerValue];
+      width = [[self popNumber] integerValue];
+      if ([token isEqualToString:@"imagegray"])
+        {
+          NSPoint origin = [[self inverseTransform] transformPoint:_graphicsState.currentPoint];
+          matrix = [NSAffineTransform transform];
+          [matrix translateXBy:-origin.x yBy:height + origin.y];
+          [matrix scaleXBy:1 yBy:-1];
+        }
+    }
+  if (!matrix || width <= 0 || height <= 0 || width > 16777216 / height ||
+      (bits != 1 && bits != 2 && bits != 4 && bits != 8) || (mask && components != 1))
+    [NSException raise:@"rangecheck" format:@"Invalid image dimensions, matrix or sample depth"];
+  NSUInteger stride = (width * components * bits + 7) / 8;
+  NSData *data = [self samplesFromSource:source length:stride * height];
+  const unsigned char *samples = data.bytes;
+  NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
+    initWithBitmapDataPlanes:NULL pixelsWide:width pixelsHigh:height
+    bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+    colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:width * 4 bitsPerPixel:32];
+  unsigned char *rgba = bitmap.bitmapData;
+  if (!rgba) [NSException raise:@"VMerror" format:@"Cannot allocate image"];
+  CGFloat red = 0, green = 0, blue = 0;
+  if (mask)
+    [[_graphicsState.fillColor colorUsingColorSpaceName:NSCalibratedRGBColorSpace]
+      getRed:&red green:&green blue:&blue alpha:NULL];
+  unsigned maxSample = (1 << bits) - 1;
+  for (NSInteger row = 0; row < height; row++)
+    for (NSInteger col = 0; col < width; col++, rgba += 4)
+      {
+        CGFloat v[4] = {0};
+        for (NSInteger c = 0; c < components; c++)
+          {
+            NSUInteger bit = (col * components + c) * bits;
+            unsigned sample = samples[row * stride + bit / 8] >> (8 - bits - bit % 8);
+            CGFloat fraction = (sample & maxSample) / (CGFloat)maxSample;
+            CGFloat low = decode ? [decode[2*c] doubleValue] : 0;
+            CGFloat high = decode ? [decode[2*c+1] doubleValue] : 1;
+            v[c] = MIN(1, MAX(0, low + fraction * (high - low)));
+          }
+        if (mask)
+          {
+            BOOL paint = (v[0] >= 0.5) == inverted;
+            rgba[0] = paint ? red * 255 : 0;
+            rgba[1] = paint ? green * 255 : 0;
+            rgba[2] = paint ? blue * 255 : 0;
+            rgba[3] = paint ? 255 : 0;
+          }
+        else
+          {
+            for (NSInteger c = 0; c < 3; c++)
+              rgba[c] = round(255 * (components == 4 ? MAX(0, 1 - v[c] - v[3]) :
+                                     v[components == 1 ? 0 : c]));
+            rgba[3] = 255;
+          }
+      }
+  NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(width, height)];
+  [image addRepresentation:bitmap];
+  // AppKit draws from the bottom left. ImageMatrix maps user space to sample space.
+  [matrix invert];
+  NSAffineTransform *placement = [NSAffineTransform transform];
+  [placement translateXBy:0 yBy:height];
+  [placement scaleXBy:1 yBy:-1];
+  [placement appendTransform:matrix];
+  [placement appendTransform:_graphicsState.transform];
+  PSRenderOperation *operation = [[PSRenderOperation alloc] init];
+  operation.type = @"image";
+  operation.image = image;
+  operation.interpolate = interpolate;
+  operation.transform = placement;
+  operation.previousClips = _graphicsState.previousClips;
+  operation.clipPath = [_graphicsState.clipPath copy];
+  [_pendingOperations addObject:operation];
+}
+
 - (void)executeOperator:(NSString *)token
 {
-  if ([token isEqualToString:@"true"])
+  // Brackets and dictionary delimiters are executable. Evaluate their contents
+  // on the operand stack, including expressions in procedures and image dictionaries.
+  if ([token isEqualToString:@"["] || [token isEqualToString:@"<<"] || [token isEqualToString:@"mark"])
+    [_operandStack addObject:[PSMark new]];
+  else if ([token isEqualToString:@"]"] || [token isEqualToString:@">>"] ||
+           [token isEqualToString:@"cleartomark"] || [token isEqualToString:@"counttomark"])
+    {
+      NSUInteger start = _operandStack.count;
+      while (start && ![_operandStack[start - 1] isKindOfClass:[PSMark class]]) start--;
+      if (!start) [NSException raise:@"unmatchedmark" format:@"Missing mark for %@", token];
+      NSUInteger count = _operandStack.count - start;
+      if ([token isEqualToString:@"counttomark"])
+        {
+          [_operandStack addObject:@(count)];
+          return;
+        }
+      id result = nil;
+      if ([token isEqualToString:@"]"])
+        result = [[_operandStack subarrayWithRange:NSMakeRange(start, count)] mutableCopy];
+      else if ([token isEqualToString:@">>"])
+        {
+          if (count % 2) [NSException raise:@"rangecheck" format:@"Unpaired dictionary key"];
+          NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+          for (NSUInteger i = start; i < _operandStack.count; i += 2)
+            dict[[self keyForName:_operandStack[i]]] = _operandStack[i + 1];
+          result = dict;
+        }
+      [_operandStack removeObjectsInRange:NSMakeRange(start - 1, count + 1)];
+      if (result) [_operandStack addObject:result];
+    }
+  else if ([token isEqualToString:@"true"])
     {
       [_operandStack addObject:@YES];
     }
@@ -864,6 +1059,7 @@ PSIsBuiltinOperator(NSString *name)
       if ([token isEqualToString:@"add"]) result = [a doubleValue] + [b doubleValue];
       else if ([token isEqualToString:@"sub"]) result = [a doubleValue] - [b doubleValue];
       else if ([token isEqualToString:@"mul"]) result = [a doubleValue] * [b doubleValue];
+      else if ([b doubleValue] == 0) [NSException raise:@"undefinedresult" format:@"Division by zero"];
       else if ([token isEqualToString:@"div"]) result = [a doubleValue] / [b doubleValue];
       else result = fmod([a doubleValue], [b doubleValue]);
       [_operandStack addObject:@(result)];
@@ -918,8 +1114,8 @@ PSIsBuiltinOperator(NSString *name)
     }
   else if ([token isEqualToString:@"dup"])
     {
-      id top = [_operandStack lastObject];
-      if (top != nil) [_operandStack addObject:top];
+      id top = [self pop];
+      [_operandStack addObjectsFromArray:@[top, top]];
     }
   else if ([token isEqualToString:@"exch"])
     {
@@ -943,6 +1139,19 @@ PSIsBuiltinOperator(NSString *name)
     {
       [_operandStack addObject:@([_operandStack count])];
     }
+  else if ([token isEqualToString:@"roll"])
+    {
+      NSInteger shift = [[self popNumber] integerValue];
+      NSInteger n = [[self popNumber] integerValue];
+      if (n < 0 || (NSUInteger)n > _operandStack.count)
+        [NSException raise:@"rangecheck" format:@"Invalid roll count"];
+      if (!n) return;
+      shift = ((shift % n) + n) % n;
+      NSRange range = NSMakeRange(_operandStack.count - n, n);
+      NSArray *tail = [_operandStack subarrayWithRange:range];
+      for (NSInteger i = 0; i < n; i++)
+        _operandStack[range.location + (i + shift) % n] = tail[i];
+    }
   else if ([token isEqualToString:@"index"])
     {
       NSInteger index = [[self popNumber] integerValue];
@@ -951,6 +1160,7 @@ PSIsBuiltinOperator(NSString *name)
         {
           [_operandStack addObject:_operandStack[count - index - 1]];
         }
+      else [NSException raise:@"rangecheck" format:@"Invalid stack index"];
     }
   else if ([token isEqualToString:@"copy"])
     {
@@ -986,6 +1196,31 @@ PSIsBuiltinOperator(NSString *name)
     {
       NSLog(@"%@", [self pop]);
     }
+  else if ([token isEqualToString:@"cvs"])
+    {
+      id buffer = [self pop];
+      id value = [self pop];
+      NSString *text = [self keyForName:value];
+      if ([value isKindOfClass:[NSNumber class]] && floor([value doubleValue]) != [value doubleValue])
+        text = [NSString stringWithFormat:@"%.6g", [value doubleValue]];
+      if (![buffer isKindOfClass:[NSString class]])
+        [NSException raise:@"typecheck" format:@"Expected cvs string"];
+      if (text.length > [buffer length])
+        [NSException raise:@"rangecheck" format:@"Short cvs buffer"];
+      if ([buffer isKindOfClass:[NSMutableString class]])
+        [buffer replaceCharactersInRange:NSMakeRange(0, text.length) withString:text];
+      [_operandStack addObject:text];
+    }
+  else if ([token isEqualToString:@"round"] || [token isEqualToString:@"cvi"])
+    {
+      double n = [[self popNumber] doubleValue];
+      [_operandStack addObject:@([token isEqualToString:@"round"] ? floor(n + 0.5) : trunc(n))];
+    }
+  else if ([token isEqualToString:@"languagelevel"]) [_operandStack addObject:@1];
+  else if ([token isEqualToString:@"product"]) [_operandStack addObject:@"GSPS"];
+  else if ([token isEqualToString:@"version"]) [_operandStack addObject:@"0.1.0"];
+  else if ([token isEqualToString:@"revision"] || [token isEqualToString:@"serialnumber"])
+    [_operandStack addObject:@0];
   else if ([token isEqualToString:@"array"])
     {
       NSInteger count = [[self popNumber] integerValue];
@@ -1089,7 +1324,7 @@ PSIsBuiltinOperator(NSString *name)
       NSAffineTransform *matrix = [self transformFromMatrixObject:b];
       if (matrix != nil)
         {
-          [_graphicsState.transform appendTransform:matrix];
+          [_graphicsState.transform prependTransform:matrix];
         }
       else
         {
@@ -1101,17 +1336,10 @@ PSIsBuiltinOperator(NSString *name)
     {
       NSString *string = [self pop];
       PSParser *parser = [[PSParser alloc] initWithString:string];
-      NSArray *objects = [parser parse];
-      if ([objects count] > 0)
-        {
-          [_operandStack addObject:objects[0]];
-          [_operandStack addObject:@""];
-          [_operandStack addObject:@YES];
-        }
-      else
-        {
-          [_operandStack addObject:@NO];
-        }
+      id object = [parser parseObjectUntil:nil];
+      if (object)
+        [_operandStack addObjectsFromArray:@[[string substringFromIndex:parser.index], object, @YES]];
+      else [_operandStack addObject:@NO];
     }
   else if ([token isEqualToString:@"dict"])
     {
@@ -1187,7 +1415,7 @@ PSIsBuiltinOperator(NSString *name)
     }
   else if ([token isEqualToString:@"type"])
     {
-      id obj = [_operandStack lastObject];
+      id obj = [self pop];
       NSString *type = @"unknown";
       if ([obj isKindOfClass:[NSNumber class]]) type = @"numbertype";
       else if ([obj isKindOfClass:[NSString class]]) type = @"stringtype";
@@ -1263,8 +1491,9 @@ PSIsBuiltinOperator(NSString *name)
   else if ([token isEqualToString:@"for"])
     {
       PSProcedure *procedure = [self pop];
-      double increment = [[self popNumber] doubleValue];
       double limit = [[self popNumber] doubleValue];
+      double increment = [[self popNumber] doubleValue];
+      if (increment == 0) [NSException raise:@"rangecheck" format:@"Zero for increment"];
       double start = [[self popNumber] doubleValue];
       for (double i = start; increment >= 0 ? i <= limit : i >= limit; i += increment)
         {
@@ -1325,6 +1554,7 @@ PSIsBuiltinOperator(NSString *name)
     }
   else if ([token isEqualToString:@"lineto"])
     {
+      [self requireCurrentPoint];
       NSNumber *y = [self popNumber];
       NSNumber *x = [self popNumber];
       NSPoint point = [self transformPointX:x y:y];
@@ -1333,46 +1563,90 @@ PSIsBuiltinOperator(NSString *name)
     }
   else if ([token isEqualToString:@"rmoveto"] || [token isEqualToString:@"rlineto"])
     {
+      [self requireCurrentPoint];
       NSNumber *dy = [self popNumber];
       NSNumber *dx = [self popNumber];
-      NSPoint point = NSMakePoint(_graphicsState.currentPoint.x + [dx doubleValue],
-                                 _graphicsState.currentPoint.y + [dy doubleValue]);
+      NSPoint delta = [self transformDistanceX:dx.doubleValue y:dy.doubleValue];
+      NSPoint point = NSMakePoint(_graphicsState.currentPoint.x + delta.x,
+                                  _graphicsState.currentPoint.y + delta.y);
       _graphicsState.currentPoint = point;
       if ([token isEqualToString:@"rmoveto"]) [_graphicsState.path moveToPoint:point];
       else [_graphicsState.path lineToPoint:point];
     }
-  else if ([token isEqualToString:@"curveto"])
+  else if ([token isEqualToString:@"curveto"] || [token isEqualToString:@"rcurveto"])
     {
+      [self requireCurrentPoint];
       NSNumber *y3 = [self popNumber], *x3 = [self popNumber];
       NSNumber *y2 = [self popNumber], *x2 = [self popNumber];
       NSNumber *y1 = [self popNumber], *x1 = [self popNumber];
-      NSPoint p1 = [self transformPointX:x1 y:y1];
-      NSPoint p2 = [self transformPointX:x2 y:y2];
-      NSPoint p3 = [self transformPointX:x3 y:y3];
+      NSAffineTransform *matrix = _graphicsState.transform;
+      if ([token isEqualToString:@"rcurveto"])
+        {
+          NSAffineTransformStruct values = matrix.transformStruct;
+          values.tX = _graphicsState.currentPoint.x;
+          values.tY = _graphicsState.currentPoint.y;
+          matrix = [NSAffineTransform transform];
+          [matrix setTransformStruct:values];
+        }
+      NSPoint p1 = [matrix transformPoint:NSMakePoint(x1.doubleValue, y1.doubleValue)];
+      NSPoint p2 = [matrix transformPoint:NSMakePoint(x2.doubleValue, y2.doubleValue)];
+      NSPoint p3 = [matrix transformPoint:NSMakePoint(x3.doubleValue, y3.doubleValue)];
       [_graphicsState.path curveToPoint:p3 controlPoint1:p1 controlPoint2:p2];
       _graphicsState.currentPoint = p3;
     }
   else if ([token isEqualToString:@"closepath"])
     {
-      [_graphicsState.path closePath];
+      if (![_graphicsState.path isEmpty])
+        {
+          [_graphicsState.path closePath];
+          _graphicsState.currentPoint = [_graphicsState.path currentPoint];
+        }
     }
   else if ([token isEqualToString:@"currentpoint"])
     {
-      [_operandStack addObject:@(_graphicsState.currentPoint.x)];
-      [_operandStack addObject:@(_graphicsState.currentPoint.y)];
+      [self requireCurrentPoint];
+      NSPoint point = [[self inverseTransform] transformPoint:_graphicsState.currentPoint];
+      [_operandStack addObjectsFromArray:@[@(point.x), @(point.y)]];
+    }
+  else if ([token isEqualToString:@"transform"] || [token isEqualToString:@"dtransform"] ||
+           [token isEqualToString:@"itransform"] || [token isEqualToString:@"idtransform"])
+    {
+      NSAffineTransform *matrix = _graphicsState.transform;
+      if ([[_operandStack lastObject] isKindOfClass:[NSArray class]])
+        matrix = [self transformFromMatrixObject:[self pop]];
+      if ([token hasPrefix:@"i"])
+        {
+          matrix = [matrix copy];
+          [matrix invert];
+        }
+      CGFloat y = [[self popNumber] doubleValue], x = [[self popNumber] doubleValue];
+      NSPoint point = [matrix transformPoint:NSMakePoint(x, y)];
+      if ([token hasSuffix:@"dtransform"])
+        {
+          NSPoint origin = [matrix transformPoint:NSZeroPoint];
+          point.x -= origin.x;
+          point.y -= origin.y;
+        }
+      [_operandStack addObjectsFromArray:@[@(point.x), @(point.y)]];
     }
   else if ([token isEqualToString:@"arc"] || [token isEqualToString:@"arcn"])
     {
       NSNumber *a2 = [self popNumber], *a1 = [self popNumber], *r = [self popNumber];
       NSNumber *y = [self popNumber], *x = [self popNumber];
-      NSPoint center = [self transformPointX:x y:y];
+      NSPoint center = NSMakePoint(x.doubleValue, y.doubleValue);
+      [_graphicsState.path transformUsingAffineTransform:[self inverseTransform]];
       [_graphicsState.path appendBezierPathWithArcWithCenter:center radius:[r doubleValue]
                                                   startAngle:[a1 doubleValue] endAngle:[a2 doubleValue]
                                                    clockwise:[token isEqualToString:@"arcn"]];
+      [_graphicsState.path transformUsingAffineTransform:_graphicsState.transform];
+      _graphicsState.currentPoint = [_graphicsState.path currentPoint];
     }
   else if ([token isEqualToString:@"pathbbox"])
     {
-      NSRect bounds = [_graphicsState.path bounds];
+      [self requireCurrentPoint];
+      NSBezierPath *path = [_graphicsState.path copy];
+      [path transformUsingAffineTransform:[self inverseTransform]];
+      NSRect bounds = [path controlPointBounds];
       [_operandStack addObject:@(NSMinX(bounds))];
       [_operandStack addObject:@(NSMinY(bounds))];
       [_operandStack addObject:@(NSMaxX(bounds))];
@@ -1383,22 +1657,69 @@ PSIsBuiltinOperator(NSString *name)
       [self addPaintOperation:token path:_graphicsState.path];
       _graphicsState.path = [NSBezierPath bezierPath];
     }
-  else if ([token isEqualToString:@"rectfill"] || [token isEqualToString:@"rectstroke"])
+  else if ([token isEqualToString:@"rectfill"] || [token isEqualToString:@"rectstroke"] ||
+           [token isEqualToString:@"rectclip"])
     {
       NSNumber *h = [self popNumber], *w = [self popNumber], *y = [self popNumber], *x = [self popNumber];
-      NSPoint origin = [self transformPointX:x y:y];
-      PSRenderOperation *operation = [[PSRenderOperation alloc] init];
-      operation.type = token;
-      operation.rect = NSMakeRect(origin.x, origin.y, [w doubleValue], [h doubleValue]);
-      operation.strokeColor = _graphicsState.strokeColor;
-      operation.fillColor = _graphicsState.fillColor;
-      operation.lineWidth = _graphicsState.lineWidth;
-      operation.clipPath = [_graphicsState.clipPath copy];
-      [_renderOperations addObject:operation];
+      NSBezierPath *path = [NSBezierPath bezierPathWithRect:
+        NSMakeRect(x.doubleValue, y.doubleValue, w.doubleValue, h.doubleValue)];
+      [path transformUsingAffineTransform:_graphicsState.transform];
+      if ([token isEqualToString:@"rectclip"])
+        {
+          _graphicsState.path = path;
+          [self executeOperator:@"clip"];
+          _graphicsState.path = [NSBezierPath bezierPath];
+        }
+      else [self addPaintOperation:[token substringFromIndex:4] path:path];
     }
+  else if ([token isEqualToString:@"setlinecap"] || [token isEqualToString:@"setlinejoin"])
+    {
+      NSInteger style = [[self popNumber] integerValue];
+      if (style < 0 || style > 2) [NSException raise:@"rangecheck" format:@"Invalid line style"];
+      if ([token isEqualToString:@"setlinecap"]) _graphicsState.lineCap = style;
+      else _graphicsState.lineJoin = style;
+    }
+  else if ([token isEqualToString:@"setmiterlimit"])
+    {
+      CGFloat limit = [[self popNumber] doubleValue];
+      if (limit < 1) [NSException raise:@"rangecheck" format:@"Invalid miter limit"];
+      _graphicsState.miterLimit = limit;
+    }
+  else if ([token isEqualToString:@"setdash"])
+    {
+      CGFloat phase = [[self popNumber] doubleValue];
+      NSArray *dash = [self pop];
+      if (![dash isKindOfClass:[NSArray class]])
+        [NSException raise:@"typecheck" format:@"Expected dash array"];
+      CGFloat total = 0;
+      for (NSNumber *length in dash)
+        {
+          if (![length isKindOfClass:[NSNumber class]] || length.doubleValue < 0)
+            [NSException raise:@"rangecheck" format:@"Invalid dash length"];
+          total += length.doubleValue;
+        }
+      if (dash.count && !total) [NSException raise:@"rangecheck" format:@"Empty dash cycle"];
+      _graphicsState.dash = dash;
+      _graphicsState.dashPhase = phase;
+    }
+  else if ([token isEqualToString:@"currentdash"])
+    [_operandStack addObjectsFromArray:@[[_graphicsState.dash mutableCopy], @(_graphicsState.dashPhase)]];
+  else if ([token isEqualToString:@"currentlinewidth"]) [_operandStack addObject:@(_graphicsState.lineWidth)];
+  else if ([token isEqualToString:@"currentlinecap"]) [_operandStack addObject:@(_graphicsState.lineCap)];
+  else if ([token isEqualToString:@"currentlinejoin"]) [_operandStack addObject:@(_graphicsState.lineJoin)];
+  else if ([token isEqualToString:@"currentmiterlimit"]) [_operandStack addObject:@(_graphicsState.miterLimit)];
   else if ([token isEqualToString:@"setlinewidth"])
     {
-      _graphicsState.lineWidth = [[self popNumber] doubleValue];
+      _graphicsState.lineWidth = fabs([[self popNumber] doubleValue]);
+    }
+  else if ([token isEqualToString:@"setcmykcolor"])
+    {
+      CGFloat k = [[self popNumber] doubleValue], y = [[self popNumber] doubleValue];
+      CGFloat m = [[self popNumber] doubleValue], c = [[self popNumber] doubleValue];
+      NSColor *color = [NSColor colorWithCalibratedRed:MAX(0, 1 - c - k)
+        green:MAX(0, 1 - m - k) blue:MAX(0, 1 - y - k) alpha:1];
+      _graphicsState.strokeColor = color;
+      _graphicsState.fillColor = color;
     }
   else if ([token isEqualToString:@"setgray"])
     {
@@ -1427,12 +1748,20 @@ PSIsBuiltinOperator(NSString *name)
     }
   else if ([token isEqualToString:@"clip"] || [token isEqualToString:@"eoclip"])
     {
+      if (_graphicsState.clipPath)
+        _graphicsState.previousClips = [_graphicsState.previousClips arrayByAddingObject:_graphicsState.clipPath];
       _graphicsState.clipPath = [_graphicsState.path copy];
       if ([token isEqualToString:@"eoclip"]) [_graphicsState.clipPath setWindingRule:GSPS_EVEN_ODD_WINDING_RULE];
     }
   else if ([token isEqualToString:@"initclip"])
     {
       _graphicsState.clipPath = nil;
+      _graphicsState.previousClips = @[];
+    }
+  else if ([token isEqualToString:@"clippath"])
+    {
+      _graphicsState.path = [_graphicsState.clipPath copy] ?: [NSBezierPath bezierPathWithRect:_pageRect];
+      if (![_graphicsState.path isEmpty]) _graphicsState.currentPoint = [_graphicsState.path currentPoint];
     }
   else if ([token isEqualToString:@"translate"])
     {
@@ -1503,6 +1832,11 @@ PSIsBuiltinOperator(NSString *name)
           [_operandStack addObject:identity];
         }
     }
+  else if ([token isEqualToString:@"selectfont"])
+    {
+      CGFloat size = [[self popNumber] doubleValue];
+      _graphicsState.font = [self fontFromObject:[self pop] size:size];
+    }
   else if ([token isEqualToString:@"findfont"])
     {
       id fontName = [self pop];
@@ -1524,9 +1858,16 @@ PSIsBuiltinOperator(NSString *name)
     {
       [_operandStack addObject:_graphicsState.font];
     }
+  else if ([token isEqualToString:@"stringwidth"])
+    {
+      NSString *text = [self popString];
+      NSSize size = [text sizeWithAttributes:@{NSFontAttributeName: _graphicsState.font}];
+      [_operandStack addObjectsFromArray:@[@(size.width), @0]];
+    }
   else if ([token isEqualToString:@"show"])
     {
-      NSString *text = [[self pop] description];
+      [self requireCurrentPoint];
+      NSString *text = [self popString];
       NSFont *font = _graphicsState.font ?: [NSFont systemFontOfSize:12];
       PSRenderOperation *operation = [[PSRenderOperation alloc] init];
       operation.type = @"show";
@@ -1534,64 +1875,56 @@ PSIsBuiltinOperator(NSString *name)
       operation.point = _graphicsState.currentPoint;
       operation.font = font;
       operation.strokeColor = _graphicsState.strokeColor;
+      operation.previousClips = _graphicsState.previousClips;
       operation.clipPath = [_graphicsState.clipPath copy];
       operation.transform = [_graphicsState.transform copy];
-      [_renderOperations addObject:operation];
+      [_pendingOperations addObject:operation];
       NSSize size = [text sizeWithAttributes:@{ NSFontAttributeName: font }];
       NSPoint advance = [self transformDistanceX:size.width y:0.0];
       _graphicsState.currentPoint = NSMakePoint(_graphicsState.currentPoint.x + advance.x,
                                                 _graphicsState.currentPoint.y + advance.y);
+      [_graphicsState.path moveToPoint:_graphicsState.currentPoint];
     }
-  else if ([token isEqualToString:@"image"] || [token isEqualToString:@"imagegray"] || [token isEqualToString:@"imagemask"])
+  else if ([token isEqualToString:@"currentfile"])
+    [_operandStack addObject:_input];
+  else if ([token isEqualToString:@"filter"])
     {
-      id data = [self pop];
-      NSNumber *height = nil;
-      NSNumber *width = nil;
-      if ([data isKindOfClass:[NSDictionary class]])
-        {
-          NSDictionary *imageDictionary = data;
-          width = imageDictionary[@"Width"] ?: @1;
-          height = imageDictionary[@"Height"] ?: @1;
-          data = [NSData data];
-        }
-      else
-        {
-          height = [self popNumber];
-          width = [self popNumber];
-        }
-      NSInteger pixelsWide = MAX(PSIntegerValueOrDefault(width, 1), 1);
-      NSInteger pixelsHigh = MAX(PSIntegerValueOrDefault(height, 1), 1);
-      NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
-        initWithBitmapDataPlanes:NULL pixelsWide:pixelsWide pixelsHigh:pixelsHigh
-        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
-        colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:pixelsWide * 4 bitsPerPixel:32];
-      unsigned char *rgba = [bitmap bitmapData];
-      const unsigned char *bytes = [data isKindOfClass:[NSData class]] ? [data bytes] : NULL;
-      NSUInteger length = [data isKindOfClass:[NSData class]] ? [data length] : 0;
-      for (NSInteger i = 0; i < pixelsWide * pixelsHigh; i++)
-        {
-          unsigned char v = i < (NSInteger)length ? bytes[i] : 0;
-          rgba[i * 4 + 0] = [token isEqualToString:@"imagemask"] ? 0 : v;
-          rgba[i * 4 + 1] = [token isEqualToString:@"imagemask"] ? 0 : v;
-          rgba[i * 4 + 2] = [token isEqualToString:@"imagemask"] ? 0 : v;
-          rgba[i * 4 + 3] = [token isEqualToString:@"imagegray"] ? 255 : v;
-        }
-      NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(pixelsWide, pixelsHigh)];
-      [image addRepresentation:bitmap];
-      PSRenderOperation *operation = [[PSRenderOperation alloc] init];
-      operation.type = @"image";
-      operation.image = image;
-      operation.point = _graphicsState.currentPoint;
-      operation.clipPath = [_graphicsState.clipPath copy];
-      [_renderOperations addObject:operation];
+      NSString *name = [self keyForName:[self pop]];
+      if (![name isEqualToString:@"ASCIIHexDecode"] || [self pop] != _input)
+        [NSException raise:@"undefined" format:@"Unsupported filter or source for %@", name];
+      PSHexSource *source = [PSHexSource new];
+      source.file = _input;
+      [_operandStack addObject:source];
+    }
+  else if ([token isEqualToString:@"readhexstring"])
+    {
+      id buffer = [self pop];
+      id file = [self pop];
+      if (file != _input || ![buffer respondsToSelector:@selector(length)])
+        [NSException raise:@"typecheck" format:@"Expected currentfile and string"];
+      NSData *data = [_input readHexBytes:[buffer length]];
+      [_operandStack addObjectsFromArray:@[data, @(data.length == [buffer length])]];
+    }
+  else if ([token isEqualToString:@"image"] || [token isEqualToString:@"imagemask"] ||
+           [token isEqualToString:@"imagegray"] || [token isEqualToString:@"colorimage"])
+    {
+      [self paintImage:token];
     }
   else if ([token isEqualToString:@"showpage"])
     {
+      [_pages addObject:@{@"rect": [NSValue valueWithRect:_pageRect],
+                          @"operations": _pendingOperations}];
+      self.pendingOperations = [NSMutableArray array];
+      self.graphicsState = [[PSGraphicsState alloc] init];
       [_renderView setNeedsDisplay:YES];
+    }
+  else if ([token isEqualToString:@"erasepage"])
+    {
+      [_pendingOperations removeAllObjects];
     }
   else
     {
-      [_operandStack addObject:[PSName nameWithString:token literal:NO]];
+      [NSException raise:@"undefined" format:@"Unknown operator or name '%@'", token];
     }
 }
 @end

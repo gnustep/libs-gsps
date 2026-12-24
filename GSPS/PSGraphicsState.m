@@ -32,6 +32,9 @@
 	_currentPoint = NSZeroPoint;
 	self.path = [NSBezierPath bezierPath];
 	_lineWidth = 1.0;
+        _miterLimit = 10;
+        self.dash = @[];
+        self.previousClips = @[];
 	self.strokeColor = [NSColor blackColor];
 	self.fillColor = [NSColor blackColor];
 	self.font = [NSFont systemFontOfSize:12];
@@ -53,6 +56,12 @@
   copy.font = _font;
   copy.transform = [_transform copy];
   copy.clipPath = [_clipPath copy];
+  copy.lineCap = _lineCap;
+  copy.lineJoin = _lineJoin;
+  copy.miterLimit = _miterLimit;
+  copy.dash = _dash;
+  copy.dashPhase = _dashPhase;
+  copy.previousClips = _previousClips;
   return copy;
 }
 @end

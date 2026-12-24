@@ -39,6 +39,12 @@
 @property (nonatomic, strong) NSAffineTransform *transform;
 @property (nonatomic, strong) NSBezierPath *clipPath;
 
+@property (nonatomic) NSInteger lineCap;
+@property (nonatomic) NSInteger lineJoin;
+@property (nonatomic) CGFloat miterLimit;
+@property (nonatomic, copy) NSArray *dash;
+@property (nonatomic) CGFloat dashPhase;
+@property (nonatomic, copy) NSArray *previousClips;
 @end
 
 #endif

@@ -30,6 +30,7 @@
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) PSRenderView *renderView;
 @property (nonatomic, strong) PSInterpreter *interpreter;
+@property (nonatomic, copy) NSString *documentPath;
 @end
 
 @implementation GSPSApplicationDelegate
@@ -148,6 +149,11 @@
                                                     action:@selector(openDocument:)
                                              keyEquivalent:@"o"];
   [openItem setTarget:self];
+  [fileMenu addItem:[NSMenuItem separatorItem]];
+  [[fileMenu addItemWithTitle:@"Previous Page" action:@selector(previousPage:)
+                keyEquivalent:@"["] setTarget:self];
+  [[fileMenu addItemWithTitle:@"Next Page" action:@selector(nextPage:)
+                keyEquivalent:@"]"] setTarget:self];
   [fileMenu addItem:openItem];
   [fileMenu addItem:[NSMenuItem separatorItem]];
   [fileMenu addItemWithTitle:@"Close"
@@ -198,16 +204,39 @@
   [_window makeKeyAndOrderFront:nil];
 }
 
+- (void)displayPage
+{
+  [_window setContentSize:_interpreter.currentPageRect.size];
+  NSString *title = [_documentPath lastPathComponent];
+  if (_interpreter.pageCount > 1)
+    title = [title stringByAppendingFormat:@" (%lu/%lu)",
+      (unsigned long)_interpreter.currentPageIndex + 1, (unsigned long)_interpreter.pageCount];
+  if (_interpreter.lastError)
+    title = [title stringByAppendingFormat:@" — %@", _interpreter.lastError.localizedDescription];
+  [_window setTitle:title];
+  [_renderView setNeedsDisplay:YES];
+}
+
+- (void)previousPage:(id)sender
+{
+  if (_interpreter.currentPageIndex && [_interpreter selectPageAtIndex:_interpreter.currentPageIndex - 1])
+    [self displayPage];
+}
+
+- (void)nextPage:(id)sender
+{
+  if ([_interpreter selectPageAtIndex:_interpreter.currentPageIndex + 1]) [self displayPage];
+}
+
 - (void)loadDocumentAtPath:(NSString *)path
 {
-  _interpreter = [[PSInterpreter alloc] init];
+  self.documentPath = path;
+  _interpreter.renderView = nil;
+  self.interpreter = [[PSInterpreter alloc] init];
   _renderView.interpreter = _interpreter;
   _interpreter.renderView = _renderView;
-
   [_interpreter interpretFileAtPath:path];
-  [_window setContentSize:_interpreter.pageRect.size];
-  [_window setTitle:[path lastPathComponent]];
-  [_renderView setNeedsDisplay:YES];
+  [self displayPage];
 }
 
 @end
