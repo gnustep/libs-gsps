@@ -1,0 +1,21 @@
+%!PS
+%%BoundingBox: 0 0 120 120
+gsave
+0 60 translate 60 60 scale
+<< /ImageType 1 /Width 2 /Height 2 /BitsPerComponent 8
+   /ImageMatrix [2 0 0 -2 0 2] /Decode [0 1] /DataSource <00ff8000> >> image
+grestore
+gsave
+60 60 translate 60 60 scale
+2 2 8 [2 0 0 -2 0 2] <ff0000 00ff00 0000ff ffffff> false 3 colorimage
+grestore
+gsave
+60 60 scale 1 0 0 setrgbcolor
+2 2 true [2 0 0 -2 0 2] <8040> imagemask
+grestore
+gsave
+60 0 translate 60 60 scale
+2 2 1 [2 0 0 -2 0 2] { currentfile 1 string readhexstring pop } image
+4080
+grestore
+showpage
