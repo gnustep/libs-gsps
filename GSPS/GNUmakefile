@@ -17,6 +17,7 @@ include $(GNUSTEP_MAKEFILES)/common.make
 VERSION = 0.1.0
 PACKAGE_NAME = GSPS
 FRAMEWORK_NAME = GSPS
+GSPS_LIBRARIES_DEPEND_UPON += -lz
 
 #
 # Resource files

@@ -16,6 +16,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <zlib.h>
 
 #if defined(__APPLE__) && defined(MAC_OS_X_VERSION_MAX_ALLOWED) && MAC_OS_X_VERSION_MAX_ALLOWED >= 110000
 #define GSPS_EVEN_ODD_WINDING_RULE NSWindingRuleEvenOdd
@@ -36,7 +37,8 @@ PSIsBuiltinOperator(NSString *name)
   if (operators == nil)
     {
       operators = [[NSSet alloc] initWithObjects:
-        @"setpagedevice", @"currentpagedevice", @"showpage", nil];
+        @"setpagedevice", @"currentpagedevice", @"showpage",
+        @"findresource", @"defineresource", @"resourcestatus", nil];
     }
   return [operators containsObject:name];
 }
@@ -414,6 +416,54 @@ PSIsBuiltinOperator(NSString *name)
   return [PSName nameWithString:atom literal:NO];
 }
 
+- (NSData *)readASCII85
+{
+  NSMutableData *result = [NSMutableData data];
+  uint64_t value = 0;
+  unsigned count = 0;
+  while (_index < _source.length)
+    {
+      unichar c = [self get];
+      if (c <= ' ') continue;
+      BOOL end = c == '~';
+      if (end)
+        {
+          if ([self get] != '>' || count == 1) break;
+          if (!count) return result;
+          for (unsigned i = count; i < 5; i++) value = value * 85 + 84;
+        }
+      else if (c == 'z' && !count) count = 5;
+      else if (c >= '!' && c <= 'u')
+        {
+          value = value * 85 + c - '!';
+          if (++count < 5) continue;
+        }
+      else break;
+      if (value > UINT32_MAX) break;
+      unsigned char bytes[] = {value >> 24, value >> 16, value >> 8, value};
+      [result appendBytes:bytes length:count - 1];
+      if (end) return result;
+      count = 0;
+      value = 0;
+    }
+  [NSException raise:@"ioerror" format:@"Invalid or incomplete ASCII85 data"];
+  return nil;
+}
+
+- (NSString *)readLineWithLimit:(NSUInteger)limit complete:(BOOL *)complete
+{
+  NSUInteger start = _index;
+  while (_index < _source.length && [self peek] != '\r' && [self peek] != '\n')
+    {
+      if (_index - start >= limit) [NSException raise:@"rangecheck" format:@"Short readline buffer"];
+      _index++;
+    }
+  NSString *line = [_source substringWithRange:NSMakeRange(start, _index - start)];
+  *complete = _index < _source.length;
+  if (*complete && [self get] == '\r' && [self peek] == '\n') _index++;
+  return line;
+}
+
 - (NSData *)readHexBytes:(NSUInteger)count
 {
   NSMutableData *result = [NSMutableData data];
@@ -449,13 +499,22 @@ PSIsBuiltinOperator(NSString *name)
 @implementation PSMark
 @end
 
-@interface PSHexSource : NSObject
+@interface PSImageSource : NSObject
 @property (nonatomic, strong) PSParser *file;
+@property (nonatomic) BOOL ascii85;
+@property (nonatomic, copy) NSString *compression;
+- (NSData *)readData;
 @end
-@implementation PSHexSource
+@implementation PSImageSource
+- (NSData *)readData
+{
+  return _ascii85 ? [_file readASCII85] : [_file readHexBytes:NSUIntegerMax];
+}
 @end
 
 @interface PSInterpreter ()
+@property (nonatomic, strong) NSMutableDictionary *resources;
+@property (nonatomic) NSPoint glyphAdvance;
 @property (nonatomic, strong) NSMutableArray *pages;
 @property (nonatomic, readwrite) NSUInteger currentPageIndex;
 @property (nonatomic, readwrite, strong) NSError *lastError;
@@ -475,6 +534,23 @@ PSIsBuiltinOperator(NSString *name)
       self.dictionaryStack = [NSMutableArray arrayWithObject:[NSMutableDictionary dictionary]];
       self.graphicsStack = [NSMutableArray array];
       self.graphicsState = [[PSGraphicsState alloc] init];
+      self.resources = [NSMutableDictionary dictionary];
+      // Keep the CMap declarations in the resource dictionary. CID glyph
+      // composition is separate and is not supported by the Type 3 renderer.
+      NSDictionary *definitions = @{
+        @"begincmap": @"{}", @"endcmap": @"{}", @"usefont": @"{ pop }",
+        @"begincodespacerange": @"{ pop /CodeSpaceRanges [ }",
+        @"endcodespacerange": @"{ ] def }",
+        @"begincidrange": @"{ pop /CIDRanges [ }",
+        @"endcidrange": @"{ ] def }"
+      };
+      NSMutableDictionary *procSet = [NSMutableDictionary dictionary];
+      for (NSString *key in definitions)
+        {
+          PSParser *parser = [[PSParser alloc] initWithString:definitions[key]];
+          procSet[key] = [parser parseObjectUntil:nil];
+        }
+      _resources[@"ProcSet"] = [@{@"CIDInit": procSet} mutableCopy];
       self.pages = [NSMutableArray array];
       self.clipStack = [NSMutableArray array];
       self.pendingOperations = [NSMutableArray array];
@@ -525,9 +601,9 @@ PSIsBuiltinOperator(NSString *name)
 
 - (id)lookupName:(NSString *)name
 {
-  for (NSDictionary *dict in [_dictionaryStack reverseObjectEnumerator])
+  for (NSUInteger i = _dictionaryStack.count; i > 0; i--)
     {
-      id value = dict[name];
+      id value = _dictionaryStack[i - 1][name];
       if (value != nil)
         {
           return value;
@@ -591,7 +667,8 @@ PSIsBuiltinOperator(NSString *name)
 - (void)executeToken:(NSString *)token
 {
   _depth = 0;
-  _remainingSteps = 1000000;
+  // Allow large files to execute embedded glyph procedures, with a hard cap.
+  _remainingSteps = 1000000 + 2 * MIN(token.length, 3000000u);
   _exitFlag = NO;
   self.lastError = nil;
   @try
@@ -600,7 +677,7 @@ PSIsBuiltinOperator(NSString *name)
       self.input = [[PSParser alloc] initWithString:token];
       id object;
       while (!_exitFlag && (object = [_input parseObjectUntil:nil]) != nil)
-        [self executeObject:object];
+        @autoreleasepool { [self executeObject:object]; }
     }
   @catch (NSException *exception)
     {
@@ -865,10 +942,19 @@ PSIsBuiltinOperator(NSString *name)
 
 - (NSData *)samplesFromSource:(id)source length:(NSUInteger)length
 {
-  if ([source isKindOfClass:[PSHexSource class]])
+  if ([source isKindOfClass:[PSImageSource class]])
     {
-      NSData *data = [[source file] readHexBytes:NSUIntegerMax];
-      if (data.length < length) [NSException raise:@"ioerror" format:@"Short ASCIIHex image"];
+      PSImageSource *stream = source;
+      NSData *data = [stream readData];
+      if ([stream.compression isEqualToString:@"FlateDecode"])
+        {
+          NSMutableData *decoded = [NSMutableData dataWithLength:length];
+          uLongf size = length;
+          if (uncompress(decoded.mutableBytes, &size, data.bytes, data.length) != Z_OK || size != length)
+            [NSException raise:@"ioerror" format:@"Invalid Flate image"];
+          return decoded;
+        }
+      if (data.length < length) [NSException raise:@"ioerror" format:@"Short image stream"];
       return data;
     }
   NSMutableData *bytes = [NSMutableData dataWithCapacity:length];
@@ -943,6 +1029,18 @@ PSIsBuiltinOperator(NSString *name)
   if (!matrix || width <= 0 || height <= 0 || width > 16777216 / height ||
       (bits != 1 && bits != 2 && bits != 4 && bits != 8) || (mask && components != 1))
     [NSException raise:@"rangecheck" format:@"Invalid image dimensions, matrix or sample depth"];
+  if ([source isKindOfClass:[PSImageSource class]] && [[source compression] isEqualToString:@"DCTDecode"])
+    {
+      PSImageSource *stream = source;
+      NSData *jpeg = [stream readData];
+      NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:jpeg];
+      if (decode && ![decode isEqual:@[@0, @1, @0, @1, @0, @1]])
+        [NSException raise:@"rangecheck" format:@"Unsupported JPEG Decode array"];
+      if (rep.pixelsWide != width || rep.pixelsHigh != height || mask || components != 3 || bits != 8)
+        [NSException raise:@"ioerror" format:@"Invalid or unsupported JPEG image"];
+      [self addBitmap:rep matrix:matrix interpolate:interpolate];
+      return;
+    }
   NSUInteger stride = (width * components * bits + 7) / 8;
   NSData *data = [self samplesFromSource:source length:stride * height];
   const unsigned char *samples = data.bytes;
@@ -986,6 +1084,12 @@ PSIsBuiltinOperator(NSString *name)
             rgba[3] = 255;
           }
       }
+  [self addBitmap:bitmap matrix:matrix interpolate:interpolate];
+}
+
+- (void)addBitmap:(NSBitmapImageRep *)bitmap matrix:(NSAffineTransform *)matrix interpolate:(BOOL)interpolate
+{
+  NSInteger width = bitmap.pixelsWide, height = bitmap.pixelsHigh;
   NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(width, height)];
   [image addRepresentation:bitmap];
   // AppKit draws from the bottom left. ImageMatrix maps user space to sample space.
@@ -1003,6 +1107,32 @@ PSIsBuiltinOperator(NSString *name)
   operation.previousClips = _graphicsState.previousClips;
   operation.clipPath = [_graphicsState.clipPath copy];
   [_pendingOperations addObject:operation];
+}
+
+- (void)showType3String:(NSString *)text
+{
+  PSGraphicsState *state = _graphicsState;
+  NSDictionary *font = state.type3Font;
+  PSProcedure *build = font[@"BuildChar"];
+  NSAffineTransform *matrix = [self transformFromMatrixObject:font[@"FontMatrix"]];
+  for (NSUInteger i = 0; i < text.length; i++)
+    {
+      // BuildChar paints in glyph coordinates, with the origin at the pen.
+      _graphicsState = [state copy];
+      _graphicsState.path = [NSBezierPath bezierPath];
+      NSAffineTransformStruct ctm = state.transform.transformStruct;
+      ctm.tX = state.currentPoint.x;
+      ctm.tY = state.currentPoint.y;
+      [_graphicsState.transform setTransformStruct:ctm];
+      [_graphicsState.transform prependTransform:matrix];
+      _glyphAdvance = NSZeroPoint;
+      [_operandStack addObjectsFromArray:@[font, @([text characterAtIndex:i])]];
+      @try { [self executeObjects:build.objects]; }
+      @finally { _graphicsState = state; }
+      state.currentPoint = NSMakePoint(state.currentPoint.x + _glyphAdvance.x,
+                                       state.currentPoint.y + _glyphAdvance.y);
+      [state.path moveToPoint:state.currentPoint];
+    }
 }
 
 - (void)executeOperator:(NSString *)token
@@ -1308,11 +1438,11 @@ PSIsBuiltinOperator(NSString *name)
         }
       [_operandStack addObject:array];
     }
-  else if ([token isEqualToString:@"substring"])
+  else if ([token isEqualToString:@"substring"] || [token isEqualToString:@"getinterval"])
     {
       NSInteger length = [[self popNumber] integerValue];
       NSInteger start = [[self popNumber] integerValue];
-      NSString *string = [self pop];
+      NSString *string = [self popString];
       if (start >= 0 && length >= 0 && start + length <= (NSInteger)[string length])
         [_operandStack addObject:[string substringWithRange:NSMakeRange(start, length)]];
       else
@@ -1340,6 +1470,24 @@ PSIsBuiltinOperator(NSString *name)
       if (object)
         [_operandStack addObjectsFromArray:@[[string substringFromIndex:parser.index], object, @YES]];
       else [_operandStack addObject:@NO];
+    }
+  else if ([token isEqualToString:@"findresource"] || [token isEqualToString:@"defineresource"] ||
+           [token isEqualToString:@"resourcestatus"])
+    {
+      NSString *category = [self keyForName:[self pop]];
+      BOOL define = [token isEqualToString:@"defineresource"];
+      id instance = define ? [self pop] : nil;
+      NSString *key = [self keyForName:[self pop]];
+      if (define)
+        {
+          if (!_resources[category]) _resources[category] = [NSMutableDictionary dictionary];
+          _resources[category][key] = instance;
+        }
+      instance = _resources[category][key];
+      if ([token isEqualToString:@"resourcestatus"])
+        [_operandStack addObjectsFromArray:instance ? @[@0, @(-1), @YES] : @[@NO]];
+      else if (instance) [_operandStack addObject:instance];
+      else [NSException raise:@"undefinedresource" format:@"Missing %@ resource %@", category, key];
     }
   else if ([token isEqualToString:@"dict"])
     {
@@ -1479,6 +1627,20 @@ PSIsBuiltinOperator(NSString *name)
       PSProcedure *procedure = [condition boolValue] ? thenProc : elseProc;
       if ([procedure isKindOfClass:[PSProcedure class]])
         [self executeObjects:procedure.objects];
+    }
+  else if ([token isEqualToString:@"forall"])
+    {
+      PSProcedure *procedure = [self pop];
+      NSDictionary *dict = [self pop];
+      if (![dict isKindOfClass:[NSDictionary class]])
+        [NSException raise:@"typecheck" format:@"Expected dictionary for forall"];
+      for (NSString *key in dict.allKeys)
+        {
+          [_operandStack addObjectsFromArray:@[[PSName nameWithString:key literal:YES], dict[key]]];
+          [self executeObjects:procedure.objects];
+          if (_exitFlag) break;
+        }
+      _exitFlag = NO;
     }
   else if ([token isEqualToString:@"repeat"])
     {
@@ -1712,8 +1874,28 @@ PSIsBuiltinOperator(NSString *name)
     {
       _graphicsState.lineWidth = fabs([[self popNumber] doubleValue]);
     }
+  else if ([token isEqualToString:@"setcolorspace"])
+    {
+      NSString *space = [self keyForName:[self pop]];
+      if ([space isEqualToString:@"DeviceRGB"]) _graphicsState.colorComponents = 3;
+      else if ([space isEqualToString:@"DeviceGray"]) _graphicsState.colorComponents = 1;
+      else if ([space isEqualToString:@"DeviceCMYK"]) _graphicsState.colorComponents = 4;
+      else [NSException raise:@"undefined" format:@"Unsupported color space %@", space];
+    }
+  else if ([token isEqualToString:@"setcolor"])
+    {
+      [self executeOperator:_graphicsState.colorComponents == 3 ? @"setrgbcolor" :
+                            _graphicsState.colorComponents == 4 ? @"setcmykcolor" : @"setgray"];
+    }
+  else if ([token isEqualToString:@"setflat"] || [token isEqualToString:@"setoverprint"] ||
+           [token isEqualToString:@"settransfer"])
+    {
+      // AppKit preview uses its own curve tolerance and screen color conversion.
+      [self pop];
+    }
   else if ([token isEqualToString:@"setcmykcolor"])
     {
+      _graphicsState.colorComponents = 4;
       CGFloat k = [[self popNumber] doubleValue], y = [[self popNumber] doubleValue];
       CGFloat m = [[self popNumber] doubleValue], c = [[self popNumber] doubleValue];
       NSColor *color = [NSColor colorWithCalibratedRed:MAX(0, 1 - c - k)
@@ -1723,6 +1905,7 @@ PSIsBuiltinOperator(NSString *name)
     }
   else if ([token isEqualToString:@"setgray"])
     {
+      _graphicsState.colorComponents = 1;
       CGFloat g = [[self popNumber] doubleValue];
       NSColor *color = [NSColor colorWithCalibratedWhite:g alpha:1.0];
       _graphicsState.strokeColor = color;
@@ -1730,6 +1913,7 @@ PSIsBuiltinOperator(NSString *name)
     }
   else if ([token isEqualToString:@"setrgbcolor"])
     {
+      _graphicsState.colorComponents = 3;
       CGFloat b = [[self popNumber] doubleValue];
       CGFloat g = [[self popNumber] doubleValue];
       CGFloat r = [[self popNumber] doubleValue];
@@ -1739,6 +1923,7 @@ PSIsBuiltinOperator(NSString *name)
     }
   else if ([token isEqualToString:@"sethsbcolor"])
     {
+      _graphicsState.colorComponents = 3;
       CGFloat b = [[self popNumber] doubleValue];
       CGFloat s = [[self popNumber] doubleValue];
       CGFloat h = [[self popNumber] doubleValue];
@@ -1767,6 +1952,24 @@ PSIsBuiltinOperator(NSString *name)
     {
       NSNumber *ty = [self popNumber], *tx = [self popNumber];
       [_graphicsState.transform translateXBy:[tx doubleValue] yBy:[ty doubleValue]];
+    }
+  else if ([token isEqualToString:@"concatmatrix"])
+    {
+      NSMutableArray *result = [self pop];
+      NSAffineTransform *second = [self transformFromMatrixObject:[self pop]];
+      NSAffineTransform *first = [self transformFromMatrixObject:[self pop]];
+      if (!first || !second || ![result isKindOfClass:[NSMutableArray class]] || result.count != 6)
+        [NSException raise:@"typecheck" format:@"Expected three matrices"];
+      [first appendTransform:second];
+      [result setArray:[self matrixArrayFromTransform:first]];
+      [_operandStack addObject:result];
+    }
+  else if ([token isEqualToString:@"scale"] && [_operandStack.lastObject isKindOfClass:[NSMutableArray class]])
+    {
+      NSMutableArray *result = [self pop];
+      NSNumber *sy = [self popNumber], *sx = [self popNumber];
+      [result setArray:@[sx, @0, @0, sy, @0, @0]];
+      [_operandStack addObject:result];
     }
   else if ([token isEqualToString:@"scale"])
     {
@@ -1832,15 +2035,42 @@ PSIsBuiltinOperator(NSString *name)
           [_operandStack addObject:identity];
         }
     }
+  else if ([token isEqualToString:@"definefont"])
+    {
+      NSDictionary *font = [self pop];
+      NSString *name = [self keyForName:[self pop]];
+      if ([font[@"FontType"] integerValue] != 3 || ![font[@"BuildChar"] isKindOfClass:[PSProcedure class]])
+        [NSException raise:@"invalidfont" format:@"Expected Type 3 font with BuildChar"];
+      if (!_resources[@"Font"]) _resources[@"Font"] = [NSMutableDictionary dictionary];
+      _resources[@"Font"][name] = font;
+      [_operandStack addObject:font];
+    }
+  else if ([token isEqualToString:@"makefont"])
+    {
+      NSAffineTransform *scale = [self transformFromMatrixObject:[self pop]];
+      NSMutableDictionary *font = [[self pop] mutableCopy];
+      NSAffineTransform *matrix = [self transformFromMatrixObject:font[@"FontMatrix"]];
+      if (!matrix || !scale) [NSException raise:@"invalidfont" format:@"Missing font matrix"];
+      [matrix appendTransform:scale];
+      font[@"FontMatrix"] = [self matrixArrayFromTransform:matrix];
+      [_operandStack addObject:font];
+    }
+  else if ([token isEqualToString:@"setcachedevice"])
+    {
+      for (int i = 0; i < 4; i++) [self popNumber];
+      CGFloat y = [[self popNumber] doubleValue], x = [[self popNumber] doubleValue];
+      _glyphAdvance = [self transformDistanceX:x y:y];
+    }
   else if ([token isEqualToString:@"selectfont"])
     {
       CGFloat size = [[self popNumber] doubleValue];
+      _graphicsState.type3Font = nil;
       _graphicsState.font = [self fontFromObject:[self pop] size:size];
     }
   else if ([token isEqualToString:@"findfont"])
     {
       id fontName = [self pop];
-      [_operandStack addObject:[self fontFromObject:fontName size:12.0]];
+      [_operandStack addObject:_resources[@"Font"][[self keyForName:fontName]] ?: [self fontFromObject:fontName size:12.0]];
     }
   else if ([token isEqualToString:@"scalefont"])
     {
@@ -1851,12 +2081,14 @@ PSIsBuiltinOperator(NSString *name)
   else if ([token isEqualToString:@"setfont"])
     {
       id font = [self pop];
+      _graphicsState.type3Font = [font isKindOfClass:[NSDictionary class]] ? font : nil;
+      if (_graphicsState.type3Font) return;
       if ([font isKindOfClass:[NSFont class]]) _graphicsState.font = font;
       else _graphicsState.font = [self fontFromObject:font size:12.0];
     }
   else if ([token isEqualToString:@"currentfont"])
     {
-      [_operandStack addObject:_graphicsState.font];
+      [_operandStack addObject:_graphicsState.type3Font ?: _graphicsState.font];
     }
   else if ([token isEqualToString:@"stringwidth"])
     {
@@ -1868,6 +2100,11 @@ PSIsBuiltinOperator(NSString *name)
     {
       [self requireCurrentPoint];
       NSString *text = [self popString];
+      if (_graphicsState.type3Font)
+        {
+          [self showType3String:text];
+          return;
+        }
       NSFont *font = _graphicsState.font ?: [NSFont systemFontOfSize:12];
       PSRenderOperation *operation = [[PSRenderOperation alloc] init];
       operation.type = @"show";
@@ -1890,11 +2127,31 @@ PSIsBuiltinOperator(NSString *name)
   else if ([token isEqualToString:@"filter"])
     {
       NSString *name = [self keyForName:[self pop]];
-      if (![name isEqualToString:@"ASCIIHexDecode"] || [self pop] != _input)
-        [NSException raise:@"undefined" format:@"Unsupported filter or source for %@", name];
-      PSHexSource *source = [PSHexSource new];
-      source.file = _input;
+      id input = [self pop];
+      if ([input isKindOfClass:[NSDictionary class]] && ![input count]) input = [self pop];
+      PSImageSource *source = nil;
+      if (input == _input && ([name isEqualToString:@"ASCIIHexDecode"] || [name isEqualToString:@"ASCII85Decode"]))
+        {
+          source = [PSImageSource new];
+          source.file = _input;
+          source.ascii85 = [name isEqualToString:@"ASCII85Decode"];
+        }
+      else if ([input isKindOfClass:[PSImageSource class]] && ![input compression] &&
+               ([name isEqualToString:@"FlateDecode"] || [name isEqualToString:@"DCTDecode"]))
+        {
+          source = input;
+          source.compression = name;
+        }
+      else [NSException raise:@"undefined" format:@"Unsupported filter or source for %@", name];
       [_operandStack addObject:source];
+    }
+  else if ([token isEqualToString:@"readline"])
+    {
+      NSString *buffer = [self popString];
+      if ([self pop] != _input) [NSException raise:@"typecheck" format:@"Expected currentfile"];
+      BOOL complete;
+      NSString *line = [_input readLineWithLimit:buffer.length complete:&complete];
+      [_operandStack addObjectsFromArray:@[line, @(complete)]];
     }
   else if ([token isEqualToString:@"readhexstring"])
     {

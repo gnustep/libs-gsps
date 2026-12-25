@@ -1,30 +1,32 @@
-APP_NAME = gsps
+APP_NAME = ShowPage
 BUILD_DIR = build/macos
 APP_BUNDLE = $(BUILD_DIR)/$(APP_NAME).app
 CONTENTS_DIR = $(APP_BUNDLE)/Contents
 MACOS_DIR = $(CONTENTS_DIR)/MacOS
 RESOURCES_DIR = $(CONTENTS_DIR)/Resources
+ICONS = Applications/ShowPage/Resources/ShowPage.tiff Applications/ShowPage/Resources/ShowPage-document.tiff
 
 OBJC_SOURCES = \
 	GSPS/PSGraphicsState.m \
 	GSPS/PSInterpreter.m \
 	GSPS/PSRenderView.m \
-	Applications/gsps/gsps_main.m
+	Applications/ShowPage/ShowPage_main.m
 
 OBJC_OBJECTS = $(patsubst %.m,$(BUILD_DIR)/%.o,$(OBJC_SOURCES))
 
 CC = clang
 CPPFLAGS += -I.
 OBJCFLAGS += -fobjc-arc -Wall -Wextra
-LDFLAGS += -framework Foundation -framework AppKit
+LDFLAGS += -framework Foundation -framework AppKit -lz
 
 .PHONY: all clean run
 
 all: $(APP_BUNDLE)
 
-$(APP_BUNDLE): $(MACOS_DIR)/$(APP_NAME) Applications/gsps/Info.plist
+$(APP_BUNDLE): $(MACOS_DIR)/$(APP_NAME) Applications/ShowPage/Info.plist $(ICONS)
 	@mkdir -p $(RESOURCES_DIR)
-	cp Applications/gsps/Info.plist $(CONTENTS_DIR)/Info.plist
+	cp Applications/ShowPage/Info.plist $(CONTENTS_DIR)/Info.plist
+	cp $(ICONS) $(RESOURCES_DIR)/
 
 $(MACOS_DIR)/$(APP_NAME): $(OBJC_OBJECTS)
 	@mkdir -p $(@D)

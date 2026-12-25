@@ -5,6 +5,6 @@
 @end
 @implementation NSFramework_GSPS
 + (NSString *)frameworkVersion { return @"0"; }
-static NSString *allClasses[] = {@"PSGraphicsState", @"PSHexSource", @"PSInterpreter", @"PSMark", @"PSName", @"PSParser", @"PSProcedure", @"PSRenderOperation", @"PSRenderView", NULL};
+static NSString *allClasses[] = {@"PSGraphicsState", @"PSImageSource", @"PSInterpreter", @"PSMark", @"PSName", @"PSParser", @"PSProcedure", @"PSRenderOperation", @"PSRenderView", NULL};
 + (NSString *const*)frameworkClasses { return allClasses; }
 @end

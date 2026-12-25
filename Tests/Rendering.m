@@ -2,8 +2,8 @@
 #import "PSGraphicsState.h"
 
 // Exercise the viewer delegate with the test runner's entry point.
-#define main gspsViewerMain
-#import "../Applications/gsps/gsps_main.m"
+#define main showPageViewerMain
+#import "../Applications/ShowPage/ShowPage_main.m"
 
 #undef main
 
@@ -119,13 +119,71 @@ static void nativeTests(void)
     0xffffff, 0xff0000, 0xffffff, 0
   };
   for (int i = 0; i < 16; i++) pixel(bitmap, 15 + i % 4 * 30, 15 + i / 4 * 30, colors[i]);
+
+  ps = [PSInterpreter new];
+  [ps interpretString:@"/Missing /ProcSet resourcestatus /Sample << /Value 42 >> /CMap "
+                       "defineresource pop /Sample /CMap findresource /Value get"];
+  CHECK(!ps.lastError && ([ps.operandStack isEqual:@[@NO, @42]]));
+  [ps interpretString:@"/Missing /ProcSet findresource"];
+  CHECK([ps.lastError.localizedDescription containsString:@"undefinedresource"]);
+
+  ShowPageApplicationDelegate *viewer = [ShowPageApplicationDelegate new];
+  __weak PSInterpreter *largeDocument;
+  @autoreleasepool
+    {
+      CHECK([viewer application:NSApp openFile:@"Tests/document-a4.ps"]);
+      ps = viewer.interpreter;
+      largeDocument = ps;
+      CHECK(!ps.lastError && !ps.operandStack.count);
+      CHECK(ps.pageCount == 4);
+      for (NSUInteger i = 0; i < 4; i++)
+        {
+          if (i) [viewer nextPage:nil];
+          CHECK(ps.currentPageIndex == i);
+          [viewer.window display];
+          CHECK(NSEqualSizes(ps.currentPageRect.size, NSMakeSize(595, 842)));
+          CHECK(ps.renderOperations.count > 1000);
+          bitmap = render(ps);
+          // Each page has a paragraph at the top, painted by embedded Type 3 glyphs.
+          NSUInteger ink = 0;
+          for (NSInteger y = 35; y < 70; y++)
+            for (NSInteger x = 220; x < 330; x++)
+              if ([[[bitmap colorAtX:x y:y] colorUsingColorSpaceName:NSCalibratedRGBColorSpace]
+                    redComponent] < 0.6) ink++;
+          CHECK(ink > 100);
+          if (i == 0 || i == 1)
+            {
+              CHECK([[ps.renderOperations valueForKey:@"type"] containsObject:@"image"]);
+              NSColor *photo = [[bitmap colorAtX:i ? 100 : 410 y:i ? 100 : 135]
+                                 colorUsingColorSpaceName:NSCalibratedRGBColorSpace];
+              CHECK(photo && photo.greenComponent < 0.9);
+              if (!i) CHECK(photo.redComponent > photo.greenComponent + 0.2);
+            }
+          if (i == 2) pixel(bitmap, 220, 735, 0xff0000);
+        }
+
+      [viewer previousPage:nil];
+      CHECK(ps.currentPageIndex == 2);
+      CHECK(!viewer.window.isReleasedWhenClosed);
+      CHECK(![viewer applicationShouldTerminateAfterLastWindowClosed:NSApp]);
+      ps = nil;
+      [viewer.window performClose:nil];
+      CHECK(!viewer.window.isVisible);
+      CHECK(!viewer.interpreter && !viewer.renderView.interpreter && !viewer.documentPath);
+    }
+  CHECK(!largeDocument);
+  CHECK([viewer application:NSApp openFile:@"Tests/testprinter.ps"]);
+  CHECK(viewer.window.isVisible && viewer.interpreter && !viewer.interpreter.lastError);
+  @autoreleasepool { [viewer.window close]; }
+  viewer = nil;
+
   for (NSString *name in @[@"testpage.ps", @"printerarea.ps", @"testprinter.ps"])
     CHECK(render(load(name)));
 }
 
 static void viewerTests(void)
 {
-  GSPSApplicationDelegate *viewer = [[GSPSApplicationDelegate alloc] init];
+  ShowPageApplicationDelegate *viewer = [[ShowPageApplicationDelegate alloc] init];
   NSWindow *window;
   CGFloat top;
 

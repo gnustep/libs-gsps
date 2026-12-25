@@ -12,7 +12,7 @@ include $(GNUSTEP_MAKEFILES)/common.make
 
 # Generator bundles
 SUBPROJECTS = \
-	gsps
+	ShowPage
 
 #
 # Makefiles

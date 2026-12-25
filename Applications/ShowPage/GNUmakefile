@@ -24,35 +24,35 @@ include $(GNUSTEP_MAKEFILES)/common.make
 # Application
 #
 VERSION = 0.1
-PACKAGE_NAME = gsps
-APP_NAME = gsps
-gsps_APPLICATION_ICON = gsps.tiff
+PACKAGE_NAME = ShowPage
+APP_NAME = ShowPage
+ShowPage_APPLICATION_ICON = ShowPage.tiff
 
 #
 # Resource files
 #
-gsps_RESOURCE_FILES = \
-Resources/gsps.tiff \
-Resources/gsps.svg \
-Resources/gsps-document.tiff \
-Resources/gsps-document.svg
+ShowPage_RESOURCE_FILES = \
+Resources/ShowPage.tiff \
+Resources/ShowPage.svg \
+Resources/ShowPage-document.tiff \
+Resources/ShowPage-document.svg
 
 
 #
 # Header files
 #
-gsps_HEADER_FILES = \
+ShowPage_HEADER_FILES = \
 
 #
 # Objective-C Class files
 #
-gsps_OBJC_FILES = \
+ShowPage_OBJC_FILES = \
 
 #
 # Other sources
 #
-gsps_OBJC_FILES += \
-gsps_main.m 
+ShowPage_OBJC_FILES += \
+ShowPage_main.m
 
 #
 # Makefiles

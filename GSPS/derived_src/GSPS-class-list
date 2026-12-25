@@ -1,1 +1,1 @@
-("PSGraphicsState", "PSHexSource", "PSInterpreter", "PSMark", "PSName", "PSParser", "PSProcedure", "PSRenderOperation", "PSRenderView")
+("PSGraphicsState", "PSImageSource", "PSInterpreter", "PSMark", "PSName", "PSParser", "PSProcedure", "PSRenderOperation", "PSRenderView")

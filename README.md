@@ -1,5 +1,7 @@
 # libs-gsps
 
+**ShowPage** is a native PostScript viewer for GNUstep built on the GSPS framework.
+
 GSPS interprets a subset of PostScript in process. On GNUstep, AppKit passes
 paths to the current graphics context through `GSSendBezierPath:` and the
 built-in DPS stroke, fill and clipping callbacks. Text and images use the
@@ -8,16 +10,18 @@ The framework and viewer are licensed under the LGPL.
 
 ## Building and running
 
-Build with `make` in a configured GNUstep environment. On Linux, to run the
+Build with `make` in a configured GNUstep environment with zlib development headers. On Linux, to run the
 viewer from the build tree before installing the framework, use
 
 ```sh
 LD_LIBRARY_PATH="$PWD/GSPS/GSPS.framework/Versions/Current:$LD_LIBRARY_PATH" \
-  Applications/gsps/gsps.app/gsps "$PWD/Tests/Example4.ps"
+  Applications/ShowPage/ShowPage.app/ShowPage "$PWD/Tests/Example4.ps"
 ```
 
 Use **File → Previous Page** and **File → Next Page** to navigate. The window
 title includes the page number and any native interpreter error.
+**File → Close** releases the document and keeps the viewer running. Use
+**File → Open** to load another document or **Quit** to exit.
 
 ## Native rendering
 
@@ -35,13 +39,18 @@ Native support includes paths, transforms, line styles, clipping, text with
 installed fonts, and approximate CMYK to RGB conversion. Image support includes
 1, 2, 4 and 8 bit components, interleaved color images, masks, image dictionaries,
 string and procedure sources, inline `readhexstring`, and `ASCIIHexDecode`
-on `currentfile`. Images are limited to 16,777,216 pixels each.
-The interpreter limits procedure nesting to 256 and execution to one million
-steps per call. These limits do not make it a sandbox. Use trusted inputs.
+on `currentfile`. ASCII85 and ASCIIHex image streams can also use Flate
+or RGB JPEG compression. Images are limited to 16,777,216 pixels each.
 
-Embedded font programs, resource handling and compressed streams remain
-unsupported. For example, `Tests/document-a4.ps` currently stops at
-`findresource`. The viewer reports the error in the window title.
+`Tests/document-a4.ps` uses embedded Type 3 fonts with `BuildChar` procedures.
+The interpreter registers its CMap resources and renders all four pages,
+including both photos and the chart. Full CID font composition, other
+embedded font formats and print-specific overprint and transfer effects
+remain unsupported.
+
+Procedure nesting is limited to 256. Each call allows one million execution
+steps plus two per input character, up to seven million steps total.
+These limits do not make the interpreter a sandbox. Use trusted inputs.
 
 ## Regression tests
 

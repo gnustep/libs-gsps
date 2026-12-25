@@ -38,7 +38,7 @@
 @property (nonatomic, strong) PSGraphicsState *graphicsState;
 @property (nonatomic, assign) BOOL exitFlag;
 @property (nonatomic, strong) NSMutableArray *clipStack;
-@property (nonatomic, strong) NSView *renderView;
+@property (nonatomic, weak) NSView *renderView;
 @property (nonatomic, strong) NSMutableArray *renderOperations;
 @property (nonatomic) NSRect pageRect;
 @property (nonatomic, strong) NSColor *pageColor;

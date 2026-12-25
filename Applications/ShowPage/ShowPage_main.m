@@ -26,14 +26,14 @@
 #import <GSPS/PSInterpreter.h>
 #import <GSPS/PSRenderView.h>
 
-@interface GSPSApplicationDelegate : NSObject <NSApplicationDelegate>
+@interface ShowPageApplicationDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) PSRenderView *renderView;
 @property (nonatomic, strong) PSInterpreter *interpreter;
 @property (nonatomic, copy) NSString *documentPath;
 @end
 
-@implementation GSPSApplicationDelegate
+@implementation ShowPageApplicationDelegate
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification
 {
@@ -43,7 +43,8 @@
   [self createWindowIfNeeded];
 
   NSArray *arguments = [[NSProcessInfo processInfo] arguments];
-  if ([arguments count] > 1)
+  // GNUstep may already have sent application:openFile: during startup.
+  if (!_documentPath && arguments.count > 1 && ![arguments[1] hasPrefix:@"-"])
     {
       [self loadDocumentAtPath:arguments[1]];
     }
@@ -54,7 +55,19 @@
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender
 {
   (void)sender;
-  return YES;
+  return NO;
+}
+
+- (void)windowWillClose:(NSNotification *)notification
+{
+  if (notification.object != _window) return;
+
+  // Drop the page cache while AppKit is still running. The next Open
+  // reuses the window and view with a fresh interpreter.
+  _interpreter.renderView = nil;
+  _renderView.interpreter = nil;
+  self.interpreter = nil;
+  self.documentPath = nil;
 }
 
 - (BOOL)application:(NSApplication *)sender openFile:(NSString *)filename
@@ -101,7 +114,7 @@
       appName = [[NSProcessInfo processInfo] processName];
     }
 
-  NSMenu *mainMenu = [[NSMenu alloc] initWithTitle:@"MainMenu"];
+  NSMenu *mainMenu = [[NSMenu alloc] initWithTitle:appName];
 
   NSMenuItem *appMenuItem = [[NSMenuItem alloc] initWithTitle:appName
                                                        action:nil
@@ -195,7 +208,10 @@
                                                    NSWindowStyleMaskMiniaturizable)
                                           backing:NSBackingStoreBuffered
                                             defer:NO];
-  [_window setTitle:@"gsps"];
+  // The delegate owns and reuses this window. ARC releases it at teardown.
+  [_window setReleasedWhenClosed:NO];
+  [_window setDelegate:self];
+  [_window setTitle:@"ShowPage"];
   [_window center];
 
   _renderView = [[PSRenderView alloc] initWithFrame:frame];
@@ -258,7 +274,7 @@ int main(int argc, const char * argv[])
     @autoreleasepool
       {
         NSApplication *app = [NSApplication sharedApplication];
-        GSPSApplicationDelegate *delegate = [[GSPSApplicationDelegate alloc] init];
+        ShowPageApplicationDelegate *delegate = [[ShowPageApplicationDelegate alloc] init];
         [app setDelegate:delegate];
         [app run];
       }

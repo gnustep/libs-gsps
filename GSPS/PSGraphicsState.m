@@ -32,6 +32,7 @@
 	_currentPoint = NSZeroPoint;
 	self.path = [NSBezierPath bezierPath];
 	_lineWidth = 1.0;
+        _colorComponents = 1;
         _miterLimit = 10;
         self.dash = @[];
         self.previousClips = @[];
@@ -54,6 +55,8 @@
   copy.strokeColor = _strokeColor;
   copy.fillColor = _fillColor;
   copy.font = _font;
+  copy.type3Font = _type3Font;
+  copy.colorComponents = _colorComponents;
   copy.transform = [_transform copy];
   copy.clipPath = [_clipPath copy];
   copy.lineCap = _lineCap;

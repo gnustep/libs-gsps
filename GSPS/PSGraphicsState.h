@@ -36,6 +36,8 @@
 @property (nonatomic, strong) NSColor *strokeColor;
 @property (nonatomic, strong) NSColor *fillColor;
 @property (nonatomic, strong) NSFont *font;
+@property (nonatomic, strong) NSDictionary *type3Font;
+@property (nonatomic) NSUInteger colorComponents;
 @property (nonatomic, strong) NSAffineTransform *transform;
 @property (nonatomic, strong) NSBezierPath *clipPath;
 
