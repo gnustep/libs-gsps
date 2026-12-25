@@ -181,6 +181,41 @@ static void nativeTests(void)
     CHECK(render(load(name)));
 }
 
+static void serviceTests(void)
+{
+  ShowPageApplicationDelegate *viewer = [ShowPageApplicationDelegate new];
+  NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+  NSString *error = nil;
+  NSString *source = @"<< /PageSize [40 20] >> setpagedevice "
+    "1 0 0 setrgbcolor 0 0 40 20 rectfill showpage showpage";
+  [board declareTypes:@[NSPostScriptPboardType] owner:nil];
+  [board setData:[source dataUsingEncoding:NSUTF8StringEncoding] forType:NSPostScriptPboardType];
+  [viewer previewPostScript:board userData:nil error:&error];
+  CHECK(!error && viewer.interpreter.pageCount == 2);
+  [viewer nextPage:nil];
+  PSInterpreter *preview = viewer.interpreter;
+
+  [board declareTypes:@[NSStringPboardType] owner:nil];
+  [board setString:source forType:NSStringPboardType];
+  [viewer renderPostScript:board userData:nil error:&error];
+  CHECK(!error && viewer.interpreter == preview && preview.currentPageIndex == 1);
+  NSBitmapImageRep *bitmap = [NSBitmapImageRep imageRepWithData:[board dataForType:NSTIFFPboardType]];
+  CHECK(bitmap.pixelsWide == 40 && bitmap.pixelsHigh == 20);
+  pixel(bitmap, 10, 10, 0xff0000);
+
+  [board declareTypes:@[NSStringPboardType] owner:nil];
+  [board setString:@"missingOperator" forType:NSStringPboardType];
+  [viewer renderPostScript:board userData:nil error:&error];
+  CHECK([error containsString:@"missingOperator"]);
+  CHECK([[board stringForType:NSStringPboardType] isEqualToString:@"missingOperator"]);
+  error = nil;
+  [board setString:@"<< /PageSize [50000 50000] >> setpagedevice showpage" forType:NSStringPboardType];
+  [viewer renderPostScript:board userData:nil error:&error];
+  CHECK(error && ![board.types containsObject:NSTIFFPboardType]);
+  [board releaseGlobally];
+  [viewer.window orderOut:nil];
+}
+
 static void viewerTests(void)
 {
   ShowPageApplicationDelegate *viewer = [[ShowPageApplicationDelegate alloc] init];
@@ -207,6 +242,7 @@ int main(void)
         {
           nativeTests();
           viewerTests();
+          serviceTests();
         }
       @catch (NSException *exception)
         {

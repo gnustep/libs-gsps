@@ -39,6 +39,7 @@
 {
   (void)notification;
 
+  [NSApp setServicesProvider:self];
   [self installMainMenu];
   [self createWindowIfNeeded];
 
@@ -253,15 +254,100 @@
   if ([_interpreter selectPageAtIndex:_interpreter.currentPageIndex + 1]) [self displayPage];
 }
 
+- (void)showInterpreter:(PSInterpreter *)interpreter title:(NSString *)title
+{
+  self.documentPath = title;
+  _interpreter.renderView = nil;
+  self.interpreter = interpreter;
+  _renderView.interpreter = interpreter;
+  interpreter.renderView = _renderView;
+  [self displayPage];
+}
+
 - (void)loadDocumentAtPath:(NSString *)path
 {
-  self.documentPath = path;
-  _interpreter.renderView = nil;
-  self.interpreter = [[PSInterpreter alloc] init];
-  _renderView.interpreter = _interpreter;
-  _interpreter.renderView = _renderView;
-  [_interpreter interpretFileAtPath:path];
-  [self displayPage];
+  PSInterpreter *interpreter = [PSInterpreter new];
+  [interpreter interpretFileAtPath:path];
+  [self showInterpreter:interpreter title:path];
+}
+
+- (PSInterpreter *)interpretPasteboard:(NSPasteboard *)board error:(NSString **)error
+{
+  NSString *source = nil;
+  NSString *type = [board availableTypeFromArray:@[NSPostScriptPboardType, NSStringPboardType]];
+  if ([type isEqualToString:NSPostScriptPboardType])
+    {
+      NSData *data = [board dataForType:type];
+      if (data.length)
+        source = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+              ?: [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+    }
+  else if (type)
+    source = [board stringForType:type];
+
+  if (!source.length)
+    {
+      if (error) *error = @"No PostScript data was supplied.";
+      return nil;
+    }
+
+  PSInterpreter *interpreter = [PSInterpreter new];
+  [interpreter interpretString:source];
+  if (interpreter.lastError)
+    {
+      if (error) *error = interpreter.lastError.localizedDescription;
+      return nil;
+    }
+  return interpreter;
+}
+
+- (void)previewPostScript:(NSPasteboard *)board userData:(NSString *)userData error:(NSString **)error
+{
+  (void)userData;
+  PSInterpreter *interpreter = [self interpretPasteboard:board error:error];
+  if (!interpreter) return;
+  [self createWindowIfNeeded];
+  [self showInterpreter:interpreter title:@"PostScript Preview"];
+  [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)renderPostScript:(NSPasteboard *)board userData:(NSString *)userData error:(NSString **)error
+{
+  (void)userData;
+  PSInterpreter *interpreter = [self interpretPasteboard:board error:error];
+  if (!interpreter) return;
+
+  // Limit offscreen allocation before asking the graphics backend for a surface.
+  NSSize size = interpreter.currentPageRect.size;
+  size.width = ceil(size.width);
+  size.height = ceil(size.height);
+  if (!(size.width > 0 && size.height > 0 && size.width <= 16384 &&
+        size.height <= 16384 && size.width * size.height <= 16777216))
+    {
+      if (error) *error = @"Invalid or oversized PostScript page.";
+      return;
+    }
+
+  NSImage *image = [[NSImage alloc] initWithSize:size];
+  [image lockFocus];
+  @try
+    {
+      [interpreter render];
+    }
+  @finally
+    {
+      [image unlockFocus];
+    }
+
+  NSData *tiff = [image TIFFRepresentation];
+  if (!tiff.length)
+    {
+      if (error) *error = @"Could not encode the page as TIFF.";
+      return;
+    }
+  [board declareTypes:@[NSTIFFPboardType] owner:nil];
+  if (![board setData:tiff forType:NSTIFFPboardType] && error)
+    *error = @"Could not write the TIFF image to the pasteboard.";
 }
 
 @end

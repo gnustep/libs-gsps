@@ -1,0 +1,17 @@
+{
+  NSServices = (
+    {
+      NSMenuItem = { default = "ShowPage/Render PostScript"; };
+      NSMessage = renderPostScript;
+      NSPortName = ShowPage;
+      NSSendTypes = (NSPostScriptPboardType, NSStringPboardType);
+      NSReturnTypes = (NSTIFFPboardType);
+    },
+    {
+      NSMenuItem = { default = "ShowPage/Preview PostScript"; };
+      NSMessage = previewPostScript;
+      NSPortName = ShowPage;
+      NSSendTypes = (NSPostScriptPboardType, NSStringPboardType);
+    }
+  );
+}

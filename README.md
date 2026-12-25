@@ -23,6 +23,31 @@ title includes the page number and any native interpreter error.
 **File → Close** releases the document and keeps the viewer running. Use
 **File → Open** to load another document or **Quit** to exit.
 
+## GNUstep Services
+
+After installing ShowPage and GSPS, run `make_services` as the desktop user
+to refresh the services cache. In a compatible app, select trusted PostScript
+source or EPS data and open **Services → ShowPage**.
+
+- **Render PostScript** returns the first page as TIFF at one pixel per
+  PostScript point. The caller must accept TIFF. The service limits the image
+  to 16,384 pixels per side and 16,777,216 pixels total.
+- **Preview PostScript** replaces the document in ShowPage's viewer window
+  and lets you navigate all pages.
+
+Both accept `NSPostScriptPboardType` or `NSStringPboardType`. To request a TIFF
+from another GNUstep app, put the source on a pasteboard named `board` and use
+
+```objc
+[NSApp registerServicesMenuSendTypes:@[NSPostScriptPboardType, NSStringPboardType]
+                        returnTypes:@[NSTIFFPboardType]];
+if (NSPerformService(@"ShowPage/Render PostScript", board))
+  {
+    NSData *tiff = [board dataForType:NSTIFFPboardType];
+    // Use the TIFF data in the calling app.
+  }
+```
+
 ## Native rendering
 
 Create one `PSInterpreter` per document. Call `interpretFileAtPath:` or
